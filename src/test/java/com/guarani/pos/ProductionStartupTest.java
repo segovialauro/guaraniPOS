@@ -1,0 +1,34 @@
+package com.guarani.pos;
+
+import java.util.UUID;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.web.servlet.MockMvc;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
+
+@AutoConfigureMockMvc
+@ActiveProfiles("prod")
+class ProductionStartupTest extends PostgresTestBase {
+    private static final String PASSWORD = UUID.randomUUID().toString();
+
+    @DynamicPropertySource
+    static void secrets(DynamicPropertyRegistry properties) {
+        String jwt = UUID.randomUUID().toString() + UUID.randomUUID();
+        properties.add("APP_JWT_SECRET", () -> jwt);
+        properties.add("APP_CORS_ALLOWED_ORIGIN_PATTERNS", () -> "https://guarani-pos-frontend.onrender.com");
+        properties.add("APP_INITIAL_ADMIN_PASSWORD", () -> PASSWORD);
+    }
+
+    @Test
+    void bootsAndAuthenticatesOnFreshSchema(@Autowired MockMvc http) throws Exception {
+        http.perform(get("/api/health")).andExpect(status().isOk());
+        http.perform(post("/api/auth/login").contentType("application/json").content("""
+                {"tenantCode":"principal","cedula":"1000001","password":"%s"}
+                """.formatted(PASSWORD))).andExpect(status().isOk());
+    }
+}

@@ -48,6 +48,7 @@ public class ProductService {
 
     @Transactional
     public ProductResponse create(Long companyId, ProductRequest request) {
+        companyRepository.lockForOperations(companyId);
 
         if (productRepository.existsByCompanyIdAndCodigoIgnoreCase(companyId, request.codigo())) {
             throw new IllegalArgumentException("Ya existe un producto con ese código.");
@@ -60,6 +61,7 @@ public class ProductService {
 
         Product product = new Product();
         product.setCompany(company);
+        product.setStockActual(request.stockActual());
         apply(product, request);
 
         product = productRepository.save(product);
@@ -72,6 +74,7 @@ public class ProductService {
 
     @Transactional
     public ProductResponse update(Long companyId, Long id, ProductRequest request) {
+        companyRepository.lockForOperations(companyId);
         Product product = productRepository.findByIdAndCompanyId(id, companyId)
                 .orElseThrow(() -> new IllegalArgumentException("Producto no encontrado."));
 
@@ -101,6 +104,7 @@ public class ProductService {
 
     @Transactional
     public void changeStatus(Long companyId, Long id, boolean active) {
+        companyRepository.lockForOperations(companyId);
         Product product = productRepository.findByIdAndCompanyId(id, companyId)
                 .orElseThrow(() -> new IllegalArgumentException("Producto no encontrado."));
         product.setActivo(active);
@@ -168,6 +172,7 @@ public class ProductService {
 
     @Transactional
     public ProductImportResponse importFromExcel(Long companyId, MultipartFile file) {
+        companyRepository.lockForOperations(companyId);
         if (file == null || file.isEmpty()) {
             throw new IllegalArgumentException("Debes seleccionar un archivo Excel.");
         }
@@ -273,7 +278,6 @@ public class ProductService {
         product.setPrecioVenta(request.precioVenta());
         product.setPrecioVentaMayorista(normalizeOptionalPositive(request.precioVentaMayorista()));
         product.setCantidadMayoristaMinima(normalizeOptionalPositive(request.cantidadMayoristaMinima()));
-        product.setStockActual(request.stockActual());
         product.setStockMinimo(request.stockMinimo());
         product.setUnidadMedida(request.unidadMedida().trim());
         product.setVatType(normalizeVatType(request.vatType()));

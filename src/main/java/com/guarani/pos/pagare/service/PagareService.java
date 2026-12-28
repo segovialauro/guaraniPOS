@@ -89,6 +89,7 @@ public class PagareService {
 
     @Transactional
     public PagareResponse create(Long companyId, Long userId, PagareCreateRequest request) {
+        companyRepository.lockForOperations(companyId);
         Company company = companyRepository.findById(companyId)
                 .orElseThrow(() -> new IllegalArgumentException("Empresa no encontrada."));
 
@@ -122,6 +123,7 @@ public class PagareService {
 
     @Transactional
     public PagareResponse registerPayment(Long companyId, Long userId, Long pagareId, PagarePaymentRequest request) {
+        companyRepository.lockForOperations(companyId);
         Pagare pagare = pagareRepository.findByIdAndCompanyId(pagareId, companyId)
                 .orElseThrow(() -> new IllegalArgumentException("Pagare no encontrado."));
 
@@ -177,11 +179,7 @@ public class PagareService {
 
         CashSession cashSession = cashSessionRepository
                 .findFirstByCompany_IdAndUser_IdAndEstadoOrderByOpenedAtDesc(companyId, user.getId(), "ABIERTA")
-                .orElseGet(() -> cashSessionRepository
-                        .findFirstByCompany_IdAndEstadoOrderByOpenedAtDesc(companyId, "ABIERTA")
-                        .orElseThrow(() -> new IllegalArgumentException(
-                                "Debe existir una caja abierta para registrar cobros de pagares en efectivo."
-                        )));
+                .orElseThrow(() -> new IllegalArgumentException("Debe abrir su propia caja para registrar este pago en efectivo."));
 
         CashMovement movement = new CashMovement();
         movement.setCashSession(cashSession);

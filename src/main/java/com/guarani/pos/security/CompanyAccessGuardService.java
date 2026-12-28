@@ -1,5 +1,8 @@
 package com.guarani.pos.security;
 
+import com.guarani.pos.auth.service.TemporaryPasswordService;
+import com.guarani.pos.tenant.TenantRegistryService;
+import org.springframework.security.authentication.CredentialsExpiredException;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.List;
@@ -11,7 +14,6 @@ import org.springframework.transaction.annotation.Transactional;
 import com.guarani.pos.auth.model.User;
 import com.guarani.pos.auth.repository.UserRepository;
 import com.guarani.pos.company.model.Company;
-import com.guarani.pos.company.repository.CompanyRepository;
 import com.guarani.pos.subscription.model.CompanySubscription;
 import com.guarani.pos.subscription.repository.CompanySubscriptionRepository;
 
@@ -20,28 +22,42 @@ public class CompanyAccessGuardService {
 
     private static final String PRINCIPAL_TENANT_CODE = "principal";
 
-    private final CompanyRepository companyRepository;
+    private final TenantRegistryService tenants;
+    private final TemporaryPasswordService passwords;
     private final UserRepository userRepository;
     private final CompanySubscriptionRepository companySubscriptionRepository;
 
     public CompanyAccessGuardService(
-            CompanyRepository companyRepository,
+            TenantRegistryService tenants, TemporaryPasswordService passwords,
             UserRepository userRepository,
             CompanySubscriptionRepository companySubscriptionRepository
     ) {
-        this.companyRepository = companyRepository;
+        this.tenants = tenants;
+        this.passwords = passwords;
         this.userRepository = userRepository;
         this.companySubscriptionRepository = companySubscriptionRepository;
     }
 
     @Transactional(readOnly = true)
-    public void validateAuthenticatedAccess(Long companyId, Long userId, String tenantCode) {
-        Company company = companyRepository.findById(companyId)
-                .orElseThrow(() -> new IllegalStateException("Empresa no encontrada."));
+    public void validateSession(JwtUserDetails identity, long version, boolean changingPassword) {
+        var tenant = tenants.resolveByCompanyIdAndCode(identity.companyId(), identity.tenantCode());
+        User user = userRepository.findByIdAndCompanyId(identity.userId(), identity.companyId())
+                .orElseThrow(() -> new CredentialsExpiredException("Sesión inválida."));
+        if (!tenant.datasourceKey().equals(identity.datasourceKey())
+                || !tenant.databaseMode().name().equals(identity.databaseMode())
+                || !user.getRoleCode().equals(identity.role())
+                || !user.getCedula().equals(identity.cedula())
+                || user.getSessionVersion() != version) {
+            throw new CredentialsExpiredException("Sesión inválida.");
+        }
+        validateAccess(user);
+        if (!changingPassword && passwords.isRequired(identity.companyId(), identity.userId())) {
+            throw new IllegalStateException("Debe cambiar su contraseña temporal.");
+        }
+    }
 
-        User user = userRepository.findByIdAndCompanyId(userId, companyId)
-                .orElseThrow(() -> new IllegalStateException("Usuario no encontrado para la empresa autenticada."));
-
+    public void validateAccess(User user) {
+        Company company = user.getCompany();
         if (!"ACTIVO".equalsIgnoreCase(user.getStatus())) {
             throw new IllegalStateException("Tu usuario ya no tiene acceso activo.");
         }
@@ -58,12 +74,12 @@ public class CompanyAccessGuardService {
             throw new IllegalStateException("La licencia de la empresa esta vencida.");
         }
 
-        if (isPrincipalTenant(tenantCode)) {
+        if (isPrincipalTenant(company.getCode())) {
             return;
         }
 
         CompanySubscription subscription = companySubscriptionRepository
-                .findFirstByCompany_IdAndStatusInOrderByStartDateDesc(companyId, List.of("ACTIVE", "TRIAL"))
+                .findFirstByCompany_IdAndStatusInOrderByStartDateDesc(company.getId(), List.of("ACTIVE", "TRIAL"))
                 .orElseThrow(() -> new IllegalStateException("La empresa no tiene una suscripcion habilitada."));
 
         validateSubscriptionDates(subscription);

@@ -159,46 +159,20 @@ public class SaleService {
         LocalDateTime fromDate = summaryDate.atStartOfDay();
         LocalDateTime toDate = summaryDate.plusDays(1).atStartOfDay();
 
-        List<SaleResponse> sales = saleRepository.findAuditHistory(
-                        companyId,
-                        fromDate,
-                        toDate,
-                        "",
-                        "",
-                        PageRequest.of(0, 500))
-                .stream()
-                .map(this::toResponse)
-                .toList();
-
         List<SalesOperationalCashierSummaryResponse> cashiers =
                 saleRepository.summarizeOperationalByCashier(companyId, fromDate, toDate);
 
         return new SalesOperationalSummaryResponse(
                 summaryDate.toString(),
-                sales.stream().filter(s -> "CONFIRMADA".equals(s.status())).count(),
-                sales.stream()
-                        .filter(s -> "CONFIRMADA".equals(s.status()))
-                        .map(SaleResponse::total)
-                        .reduce(BigDecimal.ZERO, BigDecimal::add),
-                sales.stream().filter(s -> "ANULADA".equals(s.status())).count(),
-                sales.stream()
-                        .filter(s -> "ANULADA".equals(s.status()))
-                        .map(SaleResponse::subtotal)
-                        .reduce(BigDecimal.ZERO, BigDecimal::add),
-                sales.stream().filter(s -> "DEVUELTA_PARCIAL".equals(s.status())).count(),
-                sales.stream()
-                        .filter(s -> "DEVUELTA_PARCIAL".equals(s.status()))
-                        .map(SaleResponse::returnTotal)
-                        .reduce(BigDecimal.ZERO, BigDecimal::add),
-                sales.stream().filter(s -> "DEVUELTA_TOTAL".equals(s.status())).count(),
-                sales.stream()
-                        .filter(s -> "DEVUELTA_TOTAL".equals(s.status()))
-                        .map(SaleResponse::returnTotal)
-                        .reduce(BigDecimal.ZERO, BigDecimal::add),
-                sales.stream()
-                        .filter(s -> !"ANULADA".equals(s.status()))
-                        .map(SaleResponse::total)
-                        .reduce(BigDecimal.ZERO, BigDecimal::add),
+                cashiers.stream().mapToLong(SalesOperationalCashierSummaryResponse::confirmedCount).sum(),
+                cashiers.stream().map(SalesOperationalCashierSummaryResponse::confirmedTotal).reduce(BigDecimal.ZERO, BigDecimal::add),
+                cashiers.stream().mapToLong(SalesOperationalCashierSummaryResponse::canceledCount).sum(),
+                cashiers.stream().map(SalesOperationalCashierSummaryResponse::canceledTotal).reduce(BigDecimal.ZERO, BigDecimal::add),
+                cashiers.stream().mapToLong(SalesOperationalCashierSummaryResponse::partialReturnCount).sum(),
+                cashiers.stream().map(SalesOperationalCashierSummaryResponse::partialReturnTotal).reduce(BigDecimal.ZERO, BigDecimal::add),
+                cashiers.stream().mapToLong(SalesOperationalCashierSummaryResponse::totalReturnCount).sum(),
+                cashiers.stream().map(SalesOperationalCashierSummaryResponse::totalReturnTotal).reduce(BigDecimal.ZERO, BigDecimal::add),
+                saleRepository.sumByCompanyAndPeriod(companyId, fromDate, toDate),
                 cashiers);
     }
 
@@ -220,7 +194,19 @@ public class SaleService {
         LocalDateTime fromDate = fromDateValue.atStartOfDay();
         LocalDateTime toDate = toDateValue.plusDays(1).atStartOfDay();
 
-        List<Sale> reportSales = saleRepository.findReportSales(companyId, fromDate, toDate).stream()
+        List<Sale> periodSales = saleRepository.findReportSales(companyId, fromDate, toDate);
+        List<SalesReportResponse.Incident> incidents = periodSales.stream()
+                .filter(sale -> !"CONFIRMADA".equals(sale.getEstado()))
+                .map(sale -> {
+                    boolean canceled = "ANULADA".equals(sale.getEstado());
+                    return new SalesReportResponse.Incident(sale.getNumeroOperacion(), sale.getFecha(),
+                            sale.getCustomer() == null ? null : sale.getCustomer().getNombre(), sale.getEstado(),
+                            canceled ? sale.getTotal() : sale.getReturnTotal(),
+                            canceled ? sale.getCancellationReason() : sale.getReturnReason());
+                })
+                .sorted(Comparator.comparing(SalesReportResponse.Incident::date).reversed())
+                .toList();
+        List<Sale> reportSales = periodSales.stream()
                 .filter(sale -> !"ANULADA".equalsIgnoreCase(sale.getEstado()))
                 .toList();
 
@@ -294,11 +280,12 @@ public class SaleService {
                 .map(ProductAccumulator::toResponse)
                 .toList();
 
-        return new SalesReportResponse(summary, byDayRows, byCashierRows, topProducts);
+        return new SalesReportResponse(summary, byDayRows, byCashierRows, topProducts, incidents);
     }
 
     @Transactional
     public SaleResponse create(Long companyId, Long userId, SaleCreateRequest request) {
+        companyRepository.lockForOperations(companyId);
         authorizationService.checkPermission(companyId, userId, VENTA_CREAR);
 
         Company company = companyRepository.findById(companyId)
@@ -330,7 +317,11 @@ public class SaleService {
         BigDecimal total = BigDecimal.ZERO;
         BigDecimal discountTotal = BigDecimal.ZERO;
 
+        var productIds = new java.util.HashSet<Long>();
         for (SaleItemRequest item : request.items()) {
+            if (!productIds.add(item.productId())) {
+                throw new IllegalArgumentException("Agrupe las cantidades del mismo producto en una sola linea.");
+            }
             Product product = productRepository.findByIdAndCompanyId(item.productId(), companyId)
                     .orElseThrow(() -> new IllegalArgumentException("Producto no encontrado: " + item.productId()));
 
@@ -343,7 +334,7 @@ public class SaleService {
             }
 
             BigDecimal unitPrice = resolveUnitPrice(product, item.quantity());
-            BigDecimal grossSubtotal = unitPrice.multiply(item.quantity());
+            BigDecimal grossSubtotal = unitPrice.multiply(item.quantity()).setScale(2, RoundingMode.HALF_UP);
             BigDecimal itemDiscount = normalizeDiscount(item.discountAmount(), grossSubtotal);
             BigDecimal subtotal = grossSubtotal.subtract(itemDiscount);
 
@@ -401,7 +392,7 @@ public class SaleService {
             changeDue = amountReceived.subtract(cashAmount);
         }
 
-        sale.setMetodoPago(resolveSalePaymentMethod(paymentRequests, request.paymentMethod()));
+        sale.setMetodoPago(paymentRequests.size() > 1 ? "MIXTO" : paymentRequests.get(0).method());
         sale.setMontoRecibido(amountReceived);
         sale.setVuelto(changeDue);
         sale.setSubtotal(subtotalBeforeDiscounts);
@@ -433,6 +424,7 @@ public class SaleService {
 
     @Transactional
     public SaleResponse cancel(Long companyId, Long userId, Long saleId, SaleCancelRequest request) {
+        companyRepository.lockForOperations(companyId);
         authorizationService.checkPermission(companyId, userId, VENTA_ANULAR);
 
         Sale sale = saleRepository.findByIdAndCompany_Id(saleId, companyId)
@@ -462,15 +454,8 @@ public class SaleService {
                     "Reposicion por anulacion de venta " + sale.getNumeroOperacion());
         }
 
-        for (SalePayment payment : sale.getPayments()) {
-            if (payment.getCashSession() == null) {
-                continue;
-            }
-
-            revertCashSessionTotals(payment.getCashSession(), payment);
-        }
-
         sale.setEstado("ANULADA");
+        refreshAfterReversal(sale);
         sale.setCancellationReason(trimToNull(request.reason()));
         sale.setCanceledAt(LocalDateTime.now());
         sale.setCanceledBy(user);
@@ -480,6 +465,7 @@ public class SaleService {
 
     @Transactional
     public SaleResponse partialReturn(Long companyId, Long userId, Long saleId, SaleReturnRequest request) {
+        companyRepository.lockForOperations(companyId);
         authorizationService.checkPermission(companyId, userId, VENTA_DEVOLVER);
 
         Sale sale = saleRepository.findByIdAndCompany_Id(saleId, companyId)
@@ -506,11 +492,13 @@ public class SaleService {
             }
 
             BigDecimal originalLineNet = nvl(detail.getSubtotal()).add(nvl(detail.getReturnedAmount()));
-            BigDecimal lineNetUnit = originalLineNet.divide(nvl(detail.getCantidad()), 4, RoundingMode.HALF_UP);
-            BigDecimal itemReturnAmount = lineNetUnit.multiply(item.quantity()).setScale(2, RoundingMode.HALF_UP);
+            BigDecimal returnedQuantity = nvl(detail.getReturnedQuantity()).add(item.quantity());
+            BigDecimal returnedAmount = originalLineNet.multiply(returnedQuantity)
+                    .divide(detail.getCantidad(), 2, RoundingMode.HALF_UP);
+            BigDecimal itemReturnAmount = returnedAmount.subtract(nvl(detail.getReturnedAmount()));
 
-            detail.setReturnedQuantity(nvl(detail.getReturnedQuantity()).add(item.quantity()));
-            detail.setReturnedAmount(nvl(detail.getReturnedAmount()).add(itemReturnAmount));
+            detail.setReturnedQuantity(returnedQuantity);
+            detail.setReturnedAmount(returnedAmount);
             detail.setSubtotal(nvl(detail.getSubtotal()).subtract(itemReturnAmount));
 
             Product product = detail.getProduct();
@@ -530,18 +518,13 @@ public class SaleService {
             returnAmount = returnAmount.add(itemReturnAmount);
         }
 
-        if (returnAmount.compareTo(BigDecimal.ZERO) <= 0) {
-            throw new IllegalArgumentException("La devolucion no genero ningun monto a revertir.");
-        }
-
-        revertSalePaymentsProportionally(sale, returnAmount);
-
         sale.setReturnReason(trimToNull(request.reason()));
         sale.setReturnedAt(LocalDateTime.now());
         sale.setReturnedBy(user);
         sale.setReturnTotal(nvl(sale.getReturnTotal()).add(returnAmount));
         sale.setTotal(nvl(sale.getTotal()).subtract(returnAmount));
         sale.setEstado(hasPendingReturnableItems(sale) ? "DEVUELTA_PARCIAL" : "DEVUELTA_TOTAL");
+        refreshAfterReversal(sale);
 
         return toResponse(sale);
     }
@@ -580,48 +563,17 @@ public class SaleService {
         cashSession.setTotalSystem(nvl(cashSession.getTotalSystem()).add(total));
     }
 
-    private void revertCashSessionTotals(CashSession cashSession, SalePayment payment) {
-        BigDecimal amount = nvl(payment.getAmount());
-        switch (payment.getMethod()) {
-            case "EFECTIVO" -> cashSession.setCashSystem(nonNegativeSubtract(cashSession.getCashSystem(), amount));
-            case "TRANSFERENCIA" -> cashSession.setTransferSystem(nonNegativeSubtract(cashSession.getTransferSystem(), amount));
-            case "TARJETA_DEBITO" -> cashSession.setDebitCardSystem(nonNegativeSubtract(cashSession.getDebitCardSystem(), amount));
-            case "TARJETA_CREDITO" -> cashSession.setCreditCardSystem(nonNegativeSubtract(cashSession.getCreditCardSystem(), amount));
-            case "QR" -> cashSession.setQrSystem(nonNegativeSubtract(cashSession.getQrSystem(), amount));
-            default -> throw new IllegalArgumentException("Metodo de pago no soportado: " + payment.getMethod());
+    private void refreshAfterReversal(Sale sale) {
+        if (sale.getPayments().isEmpty()) {
+            throw new IllegalArgumentException("No se pudo identificar la caja de la venta.");
         }
-        cashSession.setTotalSystem(nonNegativeSubtract(cashSession.getTotalSystem(), amount));
-    }
-
-    private void revertSalePaymentsProportionally(Sale sale, BigDecimal returnAmount) {
-        List<SalePayment> payments = sale.getPayments().stream()
-                .filter(payment -> payment.getCashSession() != null)
-                .toList();
-        BigDecimal originalNetTotal = nvl(sale.getTotal()).add(nvl(sale.getReturnTotal()));
-        BigDecimal remaining = returnAmount;
-
-        if (payments.isEmpty()) {
-            return;
+        CashSession cash = sale.getPayments().get(0).getCashSession();
+        if (cash == null || !"ABIERTA".equals(cash.getEstado())
+                || sale.getPayments().stream().anyMatch(p -> p.getCashSession() != cash)) {
+            throw new IllegalArgumentException("Solo se puede revertir una venta con su caja original abierta.");
         }
-
-        for (int i = 0; i < payments.size(); i++) {
-            SalePayment payment = payments.get(i);
-            BigDecimal refundAmount;
-            if (i == payments.size() - 1) {
-                refundAmount = remaining;
-            } else {
-                refundAmount = nvl(payment.getAmount())
-                        .multiply(returnAmount)
-                        .divide(originalNetTotal, 2, RoundingMode.HALF_UP);
-            }
-
-            SalePayment refundPayment = new SalePayment();
-            refundPayment.setCashSession(payment.getCashSession());
-            refundPayment.setMethod(payment.getMethod());
-            refundPayment.setAmount(refundAmount);
-            revertCashSessionTotals(payment.getCashSession(), refundPayment);
-            remaining = remaining.subtract(refundAmount);
-        }
+        saleRepository.flush();
+        salePaymentRepository.refreshOpenTotals(cash);
     }
 
     private boolean hasPendingReturnableItems(Sale sale) {
@@ -740,12 +692,6 @@ public class SaleService {
         }
     }
 
-    private String resolveSalePaymentMethod(List<SalePaymentRequest> paymentRequests, String fallbackMethod) {
-        return paymentRequests.size() > 1 ? "MIXTO" : normalizeMethod(fallbackMethod != null && !fallbackMethod.isBlank()
-                ? fallbackMethod
-                : paymentRequests.get(0).method());
-    }
-
     private String normalizeMethod(String method) {
         String normalized = method == null ? "" : method.trim().toUpperCase(Locale.ROOT);
         if (!ALLOWED_METHODS.contains(normalized)) {
@@ -756,11 +702,6 @@ public class SaleService {
 
     private BigDecimal nvl(BigDecimal value) {
         return value == null ? BigDecimal.ZERO : value;
-    }
-
-    private BigDecimal nonNegativeSubtract(BigDecimal current, BigDecimal amount) {
-        BigDecimal result = nvl(current).subtract(nvl(amount));
-        return result.compareTo(BigDecimal.ZERO) < 0 ? BigDecimal.ZERO : result;
     }
 
     private BigDecimal normalizeDiscount(BigDecimal requestedDiscount, BigDecimal maxAllowed) {
@@ -779,25 +720,17 @@ public class SaleService {
             return;
         }
 
-        BigDecimal remainingDiscount = globalDiscount;
-
-        for (int i = 0; i < details.size(); i++) {
-            SaleDetail detail = details.get(i);
-            BigDecimal currentSubtotal = nvl(detail.getSubtotal());
-            BigDecimal allocatedDiscount;
-
-            if (i == details.size() - 1) {
-                allocatedDiscount = normalizeDiscount(remainingDiscount, currentSubtotal);
-            } else {
-                allocatedDiscount = globalDiscount
-                        .multiply(currentSubtotal)
-                        .divide(netSubtotal, 2, RoundingMode.HALF_UP);
-                allocatedDiscount = normalizeDiscount(allocatedDiscount, currentSubtotal);
-            }
-
-            detail.setDiscountAmount(nvl(detail.getDiscountAmount()).add(allocatedDiscount));
-            detail.setSubtotal(currentSubtotal.subtract(allocatedDiscount));
-            remainingDiscount = remainingDiscount.subtract(allocatedDiscount);
+        BigDecimal cumulativeSubtotal = BigDecimal.ZERO;
+        BigDecimal allocated = BigDecimal.ZERO;
+        for (SaleDetail detail : details) {
+            BigDecimal currentSubtotal = detail.getSubtotal();
+            cumulativeSubtotal = cumulativeSubtotal.add(currentSubtotal);
+            BigDecimal cumulativeDiscount = globalDiscount.multiply(cumulativeSubtotal)
+                    .divide(netSubtotal, 2, RoundingMode.HALF_UP);
+            BigDecimal share = cumulativeDiscount.subtract(allocated);
+            detail.setDiscountAmount(nvl(detail.getDiscountAmount()).add(share));
+            detail.setSubtotal(currentSubtotal.subtract(share));
+            allocated = cumulativeDiscount;
         }
     }
 

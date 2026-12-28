@@ -38,6 +38,7 @@ import com.guarani.pos.purchase.model.PurchasePayment;
 import com.guarani.pos.purchase.repository.PurchaseRepository;
 import com.guarani.pos.purchase.security.PurchasePermission;
 import com.guarani.pos.sale.repository.SalePaymentRepository;
+import com.guarani.pos.company.repository.CompanyRepository;
 import com.guarani.pos.subscription.service.SubscriptionAccessService;
 import com.guarani.pos.supplier.model.Supplier;
 import com.guarani.pos.supplier.repository.SupplierRepository;
@@ -48,6 +49,7 @@ public class PurchaseService {
     private static final List<String> ALLOWED_PAYMENT_METHODS = List.of(
             "EFECTIVO", "TRANSFERENCIA", "TARJETA_DEBITO", "TARJETA_CREDITO", "QR", "BANCARD_QR");
 
+    private final CompanyRepository companyRepository;
     private final PurchaseRepository purchaseRepository;
     private final SupplierRepository supplierRepository;
     private final ProductRepository productRepository;
@@ -59,7 +61,8 @@ public class PurchaseService {
     private final CashMovementRepository cashMovementRepository;
     private final SalePaymentRepository salePaymentRepository;
 
-    public PurchaseService(PurchaseRepository purchaseRepository,
+    public PurchaseService(CompanyRepository companyRepository,
+                           PurchaseRepository purchaseRepository,
                            SupplierRepository supplierRepository,
                            ProductRepository productRepository,
                            UserRepository userRepository,
@@ -69,6 +72,7 @@ public class PurchaseService {
                            SubscriptionAccessService subscriptionAccessService,
                            CashMovementRepository cashMovementRepository,
                            SalePaymentRepository salePaymentRepository) {
+        this.companyRepository = companyRepository;
         this.purchaseRepository = purchaseRepository;
         this.supplierRepository = supplierRepository;
         this.productRepository = productRepository;
@@ -120,6 +124,7 @@ public class PurchaseService {
 
     @Transactional
     public PurchaseResponse create(Long companyId, Long userId, PurchaseCreateRequest request) {
+        companyRepository.lockForOperations(companyId);
         authorizationService.checkPermission(companyId, userId, PurchasePermission.COMPRAS_REGISTRAR);
 
         if (request.items() == null || request.items().isEmpty()) {
@@ -230,6 +235,7 @@ public class PurchaseService {
 
     @Transactional
     public PurchaseResponse update(Long companyId, Long userId, Long purchaseId, PurchaseUpdateRequest request) {
+        companyRepository.lockForOperations(companyId);
         authorizationService.checkPermission(companyId, userId, PurchasePermission.COMPRAS_EDITAR);
 
         Purchase purchase = purchaseRepository.findByIdAndCompanyId(purchaseId, companyId)
@@ -290,6 +296,7 @@ public class PurchaseService {
 
     @Transactional
     public PurchaseResponse receive(Long companyId, Long userId, Long purchaseId, PurchaseReceiveRequest request) {
+        companyRepository.lockForOperations(companyId);
         authorizationService.checkPermission(companyId, userId, PurchasePermission.COMPRAS_REGISTRAR);
 
         Purchase purchase = purchaseRepository.findByIdAndCompanyId(purchaseId, companyId)
@@ -351,6 +358,7 @@ public class PurchaseService {
 
     @Transactional
     public PurchaseResponse registerPayment(Long companyId, Long userId, Long purchaseId, PurchasePaymentRequest request) {
+        companyRepository.lockForOperations(companyId);
         authorizationService.checkPermission(companyId, userId, PurchasePermission.COMPRAS_PAGAR);
 
         Purchase purchase = purchaseRepository.findByIdAndCompanyId(purchaseId, companyId)
@@ -397,6 +405,7 @@ public class PurchaseService {
 
     @Transactional
     public PurchaseResponse cancel(Long companyId, Long userId, Long purchaseId, PurchaseCancelRequest request) {
+        companyRepository.lockForOperations(companyId);
         authorizationService.checkPermission(companyId, userId, PurchasePermission.COMPRAS_ANULAR);
 
         Purchase purchase = purchaseRepository.findByIdAndCompanyId(purchaseId, companyId)
@@ -528,11 +537,7 @@ public class PurchaseService {
 
         CashSession cashSession = cashSessionRepository
                 .findFirstByCompany_IdAndUser_IdAndEstadoOrderByOpenedAtDesc(companyId, user.getId(), "ABIERTA")
-                .orElseGet(() -> cashSessionRepository
-                        .findFirstByCompany_IdAndEstadoOrderByOpenedAtDesc(companyId, "ABIERTA")
-                        .orElseThrow(() -> new IllegalArgumentException(
-                                "Debe existir una caja abierta para registrar pagos de compras en efectivo."
-                        )));
+                .orElseThrow(() -> new IllegalArgumentException("Debe abrir su propia caja para registrar este pago en efectivo."));
 
         BigDecimal availableCash = calculateAvailableCash(cashSession);
         if (amount.compareTo(availableCash) > 0) {
@@ -553,10 +558,8 @@ public class PurchaseService {
     }
 
     private BigDecimal calculateAvailableCash(CashSession cashSession) {
-        BigDecimal cashSales = nvl(salePaymentRepository.sumByCashSessionAndPaymentMethod(
-                cashSession.getId(),
-                "EFECTIVO"
-        ));
+        salePaymentRepository.refreshOpenTotals(cashSession);
+        BigDecimal cashSales = nvl(cashSession.getCashSystem());
         BigDecimal manualIncome = nvl(cashMovementRepository.sumByCashSessionAndTypeAndStatus(
                 cashSession.getId(),
                 CashMovementType.INGRESO,

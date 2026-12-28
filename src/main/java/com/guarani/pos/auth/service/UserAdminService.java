@@ -1,6 +1,7 @@
 package com.guarani.pos.auth.service;
 
 import java.util.List;
+import com.guarani.pos.subscription.service.SubscriptionAccessService;
 import java.util.Locale;
 
 import org.springframework.security.crypto.password.PasswordEncoder;
@@ -19,11 +20,16 @@ public class UserAdminService {
 
     private final UserRepository userRepository;
     private final CompanyRepository companyRepository;
+    private final QuickPinProtector protector;
+    private final SubscriptionAccessService subscriptions;
     private final PasswordEncoder passwordEncoder;
 
     public UserAdminService(UserRepository userRepository,
                             CompanyRepository companyRepository,
-                            PasswordEncoder passwordEncoder) {
+                            PasswordEncoder passwordEncoder, QuickPinProtector protector,
+                            SubscriptionAccessService subscriptions) {
+        this.protector = protector;
+        this.subscriptions = subscriptions;
         this.userRepository = userRepository;
         this.companyRepository = companyRepository;
         this.passwordEncoder = passwordEncoder;
@@ -38,12 +44,14 @@ public class UserAdminService {
 
     @Transactional
     public UserAdminResponse create(Long companyId, UserAdminRequest request) {
+        companyRepository.lockForOperations(companyId);
+        if (request.active()) checkCapacity(companyId);
         Company company = companyRepository.findById(companyId)
                 .orElseThrow(() -> new IllegalArgumentException("Empresa no encontrada."));
 
         String cedula = normalizeRequired(request.cedula(), "La cedula es obligatoria.");
         String roleCode = normalizeRole(request.roleCode());
-        String quickPin = normalizeQuickPin(request.quickPin());
+        String quickPin = protector.protect(companyId, normalizeQuickPin(request.quickPin()));
 
         validateUnique(companyId, cedula, quickPin, null);
 
@@ -51,7 +59,9 @@ public class UserAdminService {
         user.setCompany(company);
         user.setCedula(cedula);
         user.setFullName(normalizeRequired(request.fullName(), "El nombre es obligatorio."));
-        user.setPasswordHash(passwordEncoder.encode(request.password().trim()));
+        String password = request.password().trim();
+        if (password.length() < 6) throw new IllegalArgumentException("La contraseña debe tener al menos 6 caracteres.");
+        user.setPasswordHash(passwordEncoder.encode(password));
         user.setQuickPin(quickPin);
         user.setRoleCode(roleCode);
         user.setStatus(request.active() ? "ACTIVO" : "INACTIVO");
@@ -61,11 +71,24 @@ public class UserAdminService {
 
     @Transactional
     public void changeStatus(Long companyId, Long userId, boolean active) {
+        companyRepository.lockForOperations(companyId);
         User user = userRepository.findByIdAndCompanyId(userId, companyId)
                 .orElseThrow(() -> new IllegalArgumentException("Usuario no encontrado."));
 
+        if (user.getRoleCode().startsWith("ADMIN")) {
+            throw new IllegalArgumentException("No se puede cambiar el estado del administrador desde Usuarios.");
+        }
+        if (active && !"ACTIVO".equals(user.getStatus())) checkCapacity(companyId);
+        if (!active) user.invalidateSessions();
         user.setStatus(active ? "ACTIVO" : "INACTIVO");
         userRepository.save(user);
+    }
+
+    private void checkCapacity(Long companyId) {
+        Integer max = subscriptions.getActivePlan(companyId).getMaxUsers();
+        if (max != null && userRepository.countActiveUsers(companyId) >= max) {
+            throw new IllegalArgumentException("Se alcanzó el límite de usuarios activos del plan.");
+        }
     }
 
     private void validateUnique(Long companyId, String cedula, String quickPin, Long currentId) {
@@ -120,7 +143,7 @@ public class UserAdminService {
                 user.getId(),
                 user.getCedula(),
                 user.getFullName(),
-                user.getQuickPin(),
+                user.getQuickPin() != null,
                 user.getRoleCode(),
                 user.getStatus());
     }

@@ -34,7 +34,6 @@ import com.guarani.pos.cash.security.CashPermission;
 import com.guarani.pos.company.model.Company;
 import com.guarani.pos.company.repository.CompanyRepository;
 import com.guarani.pos.sale.repository.SalePaymentRepository;
-import com.guarani.pos.sale.repository.SaleRepository;
 import com.guarani.pos.subscription.service.SubscriptionAccessService;
 import com.lowagie.text.Document;
 import com.lowagie.text.Font;
@@ -50,20 +49,18 @@ public class CashSessionService {
 	private final CashSessionRepository cashSessionRepository;
 	private final CompanyRepository companyRepository;
 	private final UserRepository userRepository;
-	private final SaleRepository saleRepository;
 	private final SalePaymentRepository salePaymentRepository;
 	private final CashMovementRepository cashMovementRepository;
 	private final AuthorizationService authorizationService;
 	private final SubscriptionAccessService subscriptionAccessService;
 
 	public CashSessionService(CashSessionRepository cashSessionRepository, CompanyRepository companyRepository,
-			UserRepository userRepository, SaleRepository saleRepository, SalePaymentRepository salePaymentRepository,
+			UserRepository userRepository, SalePaymentRepository salePaymentRepository,
 			CashMovementRepository cashMovementRepository, AuthorizationService authorizationService,
 			SubscriptionAccessService subscriptionAccessService) {
 		this.cashSessionRepository = cashSessionRepository;
 		this.companyRepository = companyRepository;
 		this.userRepository = userRepository;
-		this.saleRepository = saleRepository;
 		this.salePaymentRepository = salePaymentRepository;
 		this.cashMovementRepository = cashMovementRepository;
 		this.authorizationService = authorizationService;
@@ -79,6 +76,7 @@ public class CashSessionService {
 
 	@Transactional
 	public CashSessionResponse open(Long companyId, Long userId, CashOpenRequest request) {
+		companyRepository.lockForOperations(companyId);
 
 		authorizationService.checkPermission(companyId, userId, CashPermission.CAJA_ABRIR);
 
@@ -108,6 +106,7 @@ public class CashSessionService {
 
 	@Transactional
 	public CashSessionResponse close(Long companyId, Long userId, CashCloseRequest request) {
+		companyRepository.lockForOperations(companyId);
 		authorizationService.checkPermission(companyId, userId, CashPermission.CAJA_CERRAR);
 		
 		CashSession cash = cashSessionRepository
@@ -143,24 +142,7 @@ public class CashSessionService {
 	}
 
 	private CashSession refreshTotals(CashSession cash) {
-		Long cashSessionId = cash.getId();
-
-		BigDecimal efectivo = nvl(salePaymentRepository.sumByCashSessionAndPaymentMethod(cashSessionId, "EFECTIVO"));
-		BigDecimal transferencia = nvl(
-				salePaymentRepository.sumByCashSessionAndPaymentMethod(cashSessionId, "TRANSFERENCIA"));
-		BigDecimal debito = nvl(salePaymentRepository.sumByCashSessionAndPaymentMethod(cashSessionId, "TARJETA_DEBITO"));
-		BigDecimal credito = nvl(
-				salePaymentRepository.sumByCashSessionAndPaymentMethod(cashSessionId, "TARJETA_CREDITO"));
-		BigDecimal qr = nvl(salePaymentRepository.sumByCashSessionAndPaymentMethod(cashSessionId, "QR"));
-		BigDecimal total = nvl(saleRepository.sumConfirmedTotalByCashSession(cashSessionId));
-
-		cash.setCashSystem(efectivo);
-		cash.setTransferSystem(transferencia);
-		cash.setDebitCardSystem(debito);
-		cash.setCreditCardSystem(credito);
-		cash.setQrSystem(qr);
-		cash.setTotalSystem(total);
-
+		salePaymentRepository.refreshOpenTotals(cash);
 		return cash;
 	}
 
@@ -360,6 +342,7 @@ public class CashSessionService {
 
 	@Transactional
 	public CashMovementResponse registerMovement(Long companyId, Long userId, CashMovementRequest request) {
+		companyRepository.lockForOperations(companyId);
 		authorizationService.checkPermission(companyId, userId, CashPermission.CAJA_MOVIMIENTO_CREAR);
 
 		CashSession cash = cashSessionRepository
@@ -384,6 +367,7 @@ public class CashSessionService {
 	@Transactional
 	public CashMovementResponse updateMovement(Long companyId, Long userId, Long movementId,
 			CashMovementUpdateRequest request) {
+		companyRepository.lockForOperations(companyId);
 		authorizationService.checkPermission(companyId, userId, CashPermission.CAJA_MOVIMIENTO_EDITAR);
 
 		CashMovement movement = cashMovementRepository.findByIdAndCompany_Id(movementId, companyId)
@@ -412,6 +396,7 @@ public class CashSessionService {
 	@Transactional
 	public CashMovementResponse cancelMovement(Long companyId, Long userId, Long movementId,
 			CashMovementCancelRequest request) {
+		companyRepository.lockForOperations(companyId);
 		authorizationService.checkPermission(companyId, userId, CashPermission.CAJA_MOVIMIENTO_ANULAR);
 
 		CashMovement movement = cashMovementRepository.findByIdAndCompany_Id(movementId, companyId)

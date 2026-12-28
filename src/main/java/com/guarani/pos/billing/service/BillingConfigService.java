@@ -38,6 +38,7 @@ public class BillingConfigService {
 
     @Transactional
     public BillingConfigResponse save(Long companyId, BillingConfigRequest request) {
+        companyRepository.lockForOperations(companyId);
         String documentType = normalize(request.documentType());
 
         validatePlanAccess(companyId, documentType);

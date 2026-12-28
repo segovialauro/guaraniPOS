@@ -111,8 +111,7 @@ public class ClientOnboardingService {
         admin.setCompany(company);
         admin.setCedula(normalizeRequired(request.adminCedula(), "La cedula del administrador es obligatoria."));
         admin.setFullName(normalizeRequired(request.adminFullName(), "El nombre del administrador es obligatorio."));
-        admin.setPasswordHash(passwordEncoder.encode(request.adminPassword().trim()));
-        admin.setQuickPin(normalizeQuickPin(request.adminQuickPin()));
+        admin.setPasswordHash(passwordEncoder.encode(validatePassword(request.adminPassword())));
         admin.setRoleCode("ADMIN_EMPRESA");
         admin.setStatus("ACTIVO");
         admin = userRepository.save(admin);
@@ -169,6 +168,7 @@ public class ClientOnboardingService {
             Long companyId,
             ClientAdminPasswordResetRequest request) {
         validateCanManageOnboarding(currentRole, currentTenantCode);
+        companyRepository.lockForOperations(companyId);
 
         Company company = companyRepository.findById(companyId)
                 .orElseThrow(() -> new IllegalArgumentException("Empresa no encontrada."));
@@ -176,9 +176,8 @@ public class ClientOnboardingService {
         User admin = userRepository.findFirstByCompanyIdAndRoleCodeOrderByIdAsc(companyId, "ADMIN_EMPRESA")
                 .orElseThrow(() -> new IllegalArgumentException("No se encontró un administrador principal para esta empresa."));
 
-        admin.setPasswordHash(passwordEncoder.encode(normalizeRequired(
-                request.newPassword(),
-                "La nueva contraseña es obligatoria.")));
+        admin.invalidateSessions();
+        admin.setPasswordHash(passwordEncoder.encode(validatePassword(request.newPassword())));
         userRepository.save(admin);
         temporaryPasswordService.markRequired(company, admin);
 
@@ -415,16 +414,10 @@ public class ClientOnboardingService {
         return normalized;
     }
 
-    private String normalizeQuickPin(String quickPin) {
-        if (quickPin == null || quickPin.trim().isEmpty()) {
-            return null;
-        }
-
-        String normalized = quickPin.trim();
-        if (!normalized.matches("\\d{4}")) {
-            throw new IllegalArgumentException("El PIN debe tener exactamente 4 digitos.");
-        }
-        return normalized;
+    private String validatePassword(String value) {
+        String password = normalizeRequired(value, "La contraseña es obligatoria.");
+        if (password.length() < 6) throw new IllegalArgumentException("La contraseña debe tener al menos 6 caracteres.");
+        return password;
     }
 
     private String normalizeRequired(String value, String message) {

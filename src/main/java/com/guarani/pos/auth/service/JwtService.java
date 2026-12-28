@@ -34,6 +34,7 @@ public class JwtService {
                 .claim("tenant", user.getCompany().getCode())
                 .claim("tenantDatasourceKey", tenantResolution.datasourceKey())
                 .claim("tenantDatabaseMode", tenantResolution.databaseMode().name())
+                .claim("sessionVersion", user.getSessionVersion())
                 .claim("role", user.getRoleCode())
                 .issuedAt(Date.from(now))
                 .expiration(Date.from(now.plus(expirationMinutes, ChronoUnit.MINUTES)))

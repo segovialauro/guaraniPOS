@@ -26,7 +26,7 @@ public class AuthSecurityAuditService {
         this.companyRepository = companyRepository;
     }
 
-    @Transactional
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.REQUIRES_NEW)
     public void registerFailure(
             String tenantCode,
             String accessChannel,
@@ -50,7 +50,7 @@ public class AuthSecurityAuditService {
         authSecurityEventRepository.save(event);
     }
 
-    @Transactional
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.REQUIRES_NEW)
     public void registerPolicyRejection(
             String tenantCode,
             String accessChannel,

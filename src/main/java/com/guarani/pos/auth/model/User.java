@@ -24,7 +24,13 @@ public class User {
     @Column(name = "password_hash", nullable = false, length = 120)
     private String passwordHash;
 
-    @Column(name = "quick_pin", length = 4)
+    @Column(name = "session_version", nullable = false)
+    private long sessionVersion;
+
+    public long getSessionVersion() { return sessionVersion; }
+    public void invalidateSessions() { sessionVersion++; }
+
+    @Column(name = "quick_pin", length = 64)
     private String quickPin;
 
     @Column(name = "rol_codigo", nullable = false, length = 50)
@@ -40,8 +46,10 @@ public class User {
     public void setCedula(String cedula) { this.cedula = cedula; }
     public String getFullName() { return fullName; }
     public void setFullName(String fullName) { this.fullName = fullName; }
+    @com.fasterxml.jackson.annotation.JsonIgnore
     public String getPasswordHash() { return passwordHash; }
     public void setPasswordHash(String passwordHash) { this.passwordHash = passwordHash; }
+    @com.fasterxml.jackson.annotation.JsonIgnore
     public String getQuickPin() { return quickPin; }
     public void setQuickPin(String quickPin) { this.quickPin = quickPin; }
     public String getRoleCode() { return roleCode; }

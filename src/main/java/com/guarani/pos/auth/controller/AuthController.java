@@ -41,8 +41,8 @@ public class AuthController {
     }
 
     @PostMapping("/change-temporary-password")
-    public void changeTemporaryPassword(@Valid @RequestBody ChangeTemporaryPasswordRequest request) {
-        authService.changeTemporaryPassword(
+    public LoginResponse changeTemporaryPassword(@Valid @RequestBody ChangeTemporaryPasswordRequest request) {
+        return authService.changeTemporaryPassword(
                 SecurityUtils.getCurrentCompanyId(),
                 SecurityUtils.getCurrentUserId(),
                 request
@@ -60,10 +60,6 @@ public class AuthController {
     }
 
     private String resolveClientIp(HttpServletRequest request) {
-        String forwarded = request.getHeader("X-Forwarded-For");
-        if (forwarded != null && !forwarded.isBlank()) {
-            return forwarded.split(",")[0].trim();
-        }
         return request.getRemoteAddr();
     }
 }

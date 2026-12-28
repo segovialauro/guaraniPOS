@@ -1,0 +1,114 @@
+package com.guarani.pos;
+
+import com.guarani.pos.auth.dto.*;
+import com.guarani.pos.auth.service.*;
+import com.guarani.pos.company.dto.*;
+import com.guarani.pos.company.service.ClientOnboardingService;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.web.servlet.MockMvc;
+
+import static org.assertj.core.api.Assertions.*;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
+
+@AutoConfigureMockMvc
+class AccessTest extends PostgresTestBase {
+    @Autowired JdbcTemplate db;
+    @Autowired AuthService auth;
+    @Autowired UserAdminService users;
+    @Autowired ClientOnboardingService companies;
+    @Autowired MockMvc http;
+
+    long company(String code) {
+        return companies.create("ADMIN_EMPRESA", "principal", new ClientOnboardingRequest(
+                code, code, null, "BASIC", "100", "Administrador", "Temporary42")).companyId();
+    }
+
+    UserAdminResponse cashier(long company) {
+        return users.create(company, new UserAdminRequest("200", "Cajero", "Password42", "0256", "CAJERO", true));
+    }
+
+    String token(String tenant) {
+        return "Bearer " + auth.quickPin(new QuickPinRequest(tenant, "0256"), "local").token();
+    }
+
+    @Test
+    void customerSearchAndPinIsolation() throws Exception {
+        long first = company("first");
+        long second = company("second");
+        var employee = cashier(first);
+        cashier(second);
+        assertThat(employee.hasQuickPin()).isTrue();
+        assertThat(db.queryForObject("select count(distinct quick_pin) from usuario where empresa_id in (?, ?) and length(quick_pin)=64",
+                Integer.class, first, second)).isEqualTo(2);
+        assertThatThrownBy(() -> users.changeStatus(second, employee.id(), false)).isInstanceOf(IllegalArgumentException.class);
+        db.update("insert into cliente(empresa_id,nombre,documento) values (?, 'Juan Perez','1234567'),(?, 'Juan Otro','1234567')", first, second);
+        String bearer = token("first");
+        for (String url : new String[]{"/api/usuarios", "/api/config/billing"}) {
+            http.perform(get(url).header("Authorization", bearer)).andExpect(status().isForbidden());
+        }
+        for (String query : new String[]{"jUaN", "1234"}) {
+            http.perform(get("/api/clientes").param("q", query).header("Authorization", bearer))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(1))
+                    .andExpect(jsonPath("$[0].nombre").value("Juan Perez"))
+                    .andExpect(jsonPath("$[0].documento").value("1234567"));
+        }
+        http.perform(get("/api/clientes").header("Authorization", token("second")))
+                .andExpect(jsonPath("$[0].nombre").value("Juan Otro"));
+        assertThatThrownBy(() -> users.create(first, new UserAdminRequest("300", "Test", "Password42", null, "CAJERO", true)))
+                .hasMessageContaining("plan");
+        users.changeStatus(first, employee.id(), false);
+        users.changeStatus(first, employee.id(), true);
+        http.perform(get("/api/clientes").header("Authorization", bearer)).andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void failedPinBlockedAndAudited() {
+        cashier(company("blocked"));
+        for (int i = 0; i < 4; i++) {
+            assertThatThrownBy(() -> auth.quickPin(new QuickPinRequest("blocked", "1111"), "local"))
+                    .hasMessageContaining("PIN invalido");
+        }
+        assertThatThrownBy(() -> token("blocked")).hasMessageContaining("Demasiados");
+        assertThat(db.queryForObject("select count(*) from seguridad_autenticacion_evento where event_type='ACCESS_BLOCKED' and lower(tenant_code)='blocked'", Integer.class)).isEqualTo(1);
+    }
+
+    @Test
+    void temporaryPasswordAndReset() throws Exception {
+        long id = company("change");
+        var login = auth.login(new LoginRequest("change", "100", "Temporary42"), "local");
+        String old = "Bearer " + login.token();
+        http.perform(get("/api/usuarios").header("Authorization", old)).andExpect(status().isForbidden());
+        String response = http.perform(post("/api/auth/change-temporary-password")
+                        .header("Authorization", old).contentType("application/json")
+                        .content("{\"newPassword\":\"Different42\"}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.mustChangePassword").value(false))
+                .andReturn().getResponse().getContentAsString();
+        String currentToken = new com.fasterxml.jackson.databind.ObjectMapper().readTree(response).get("token").asText();
+        http.perform(get("/api/usuarios").header("Authorization", old)).andExpect(status().isUnauthorized());
+        cashier(id);
+        String bearer = "Bearer " + currentToken;
+        http.perform(get("/api/usuarios").header("Authorization", bearer))
+                .andExpect(status().isOk()).andExpect(jsonPath("$[1].hasQuickPin").value(true))
+                .andExpect(jsonPath("$[1].quickPin").doesNotExist());
+        companies.resetAdminPassword("ADMIN_EMPRESA", "principal", id, new ClientAdminPasswordResetRequest("Another42"));
+        http.perform(get("/api/usuarios").header("Authorization", bearer)).andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void suspendedSubscriptionAndExpiredLicense() throws Exception {
+        long id = company("expired");
+        cashier(id);
+        String bearer = token("expired");
+        db.update("update suscripcion_empresa set status='SUSPENDED' where company_id=?", id);
+        assertThatThrownBy(() -> token("expired")).isInstanceOf(IllegalStateException.class);
+        http.perform(get("/api/clientes").header("Authorization", bearer)).andExpect(status().isForbidden());
+        db.update("update suscripcion_empresa set status='ACTIVE' where company_id=?", id);
+        db.update("update empresa set licencia_vencimiento=current_date-1 where id=?", id);
+        assertThatThrownBy(() -> token("expired")).hasMessageContaining("vencida");
+        http.perform(get("/api/clientes").header("Authorization", bearer)).andExpect(status().isForbidden());
+    }
+}

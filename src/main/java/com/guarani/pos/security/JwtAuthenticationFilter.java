@@ -35,6 +35,12 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                                     HttpServletResponse response,
                                     FilterChain filterChain) throws ServletException, IOException {
 
+        String path = request.getServletPath();
+        if (path.isEmpty()) path = request.getRequestURI().substring(request.getContextPath().length());
+        if ("/api/auth/login".equals(path) || "/api/auth/quick-pin".equals(path)) {
+            filterChain.doFilter(request, response);
+            return;
+        }
         String authHeader = request.getHeader("Authorization");
 
         if (authHeader == null || !authHeader.startsWith("Bearer ")) {
@@ -70,19 +76,22 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                             List.of(new SimpleGrantedAuthority("ROLE_" + role))
                     );
 
+            long version = ((Number) claims.get("sessionVersion")).longValue();
+            TenantDataSourceContext.setCurrentDatasourceKey(datasourceKey);
+            companyAccessGuardService.validateSession(jwtUserDetails, version,
+                    "POST".equals(request.getMethod()) && "/api/auth/change-temporary-password".equals(path));
             authentication.setDetails(jwtUserDetails);
             SecurityContextHolder.getContext().setAuthentication(authentication);
-            TenantDataSourceContext.setCurrentDatasourceKey(datasourceKey);
-            companyAccessGuardService.validateAuthenticatedAccess(companyId, userId, tenantCode);
-        } catch (Exception ex) {
-            if (SecurityContextHolder.getContext().getAuthentication() != null) {
-                writeAccessDenied(response, ex.getMessage());
-                SecurityContextHolder.clearContext();
-                TenantDataSourceContext.clear();
-                return;
-            }
+        } catch (IllegalStateException ex) {
             SecurityContextHolder.clearContext();
             TenantDataSourceContext.clear();
+            writeAccessDenied(response, "Acceso restringido. Verifique su empresa, licencia o contraseña temporal.");
+            return;
+        } catch (RuntimeException ex) {
+            SecurityContextHolder.clearContext();
+            TenantDataSourceContext.clear();
+            response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
+            return;
         }
         try {
             filterChain.doFilter(request, response);

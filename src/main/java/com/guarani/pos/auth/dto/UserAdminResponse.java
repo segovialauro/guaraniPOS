@@ -4,7 +4,7 @@ public record UserAdminResponse(
         Long id,
         String cedula,
         String fullName,
-        String quickPin,
+        boolean hasQuickPin,
         String roleCode,
         String status
 ) {

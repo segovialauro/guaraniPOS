@@ -44,6 +44,7 @@ public class TenancyConfiguration {
 
         AbstractRoutingDataSource routingDataSource =
                 new TenantRoutingDataSource(tenantRoutingProperties.getSharedDatasourceKey());
+        routingDataSource.setLenientFallback(false);
         routingDataSource.setDefaultTargetDataSource(sharedDataSource);
         routingDataSource.setTargetDataSources(targetDataSources);
         routingDataSource.afterPropertiesSet();

@@ -69,6 +69,7 @@ public class BudgetService {
 
     @Transactional
     public BudgetResponse create(Long companyId, Long userId, BudgetCreateRequest request) {
+        companyRepository.lockForOperations(companyId);
         Company company = companyRepository.findById(companyId)
                 .orElseThrow(() -> new IllegalArgumentException("Empresa no encontrada."));
 
@@ -176,6 +177,7 @@ public class BudgetService {
     
     @Transactional
     public BudgetResponse changeStatus(Long companyId, Long id, String status) {
+        companyRepository.lockForOperations(companyId);
         Budget budget = budgetRepository.findByIdAndCompanyId(id, companyId)
                 .orElseThrow(() -> new IllegalArgumentException("Presupuesto no encontrado."));
 
@@ -193,6 +195,7 @@ public class BudgetService {
     
     @Transactional
     public Long convertToSale(Long companyId, Long userId, Long budgetId) {
+        companyRepository.lockForOperations(companyId);
         Budget budget = budgetRepository.findByIdAndCompanyId(budgetId, companyId)
                 .orElseThrow(() -> new IllegalArgumentException("Presupuesto no encontrado."));
 

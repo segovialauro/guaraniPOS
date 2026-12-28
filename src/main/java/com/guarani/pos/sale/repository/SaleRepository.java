@@ -20,6 +20,7 @@ public interface SaleRepository extends JpaRepository<Sale, Long> {
 			select distinct s
 			from Sale s
 			left join fetch s.createdBy u
+			left join fetch s.customer
 			left join fetch s.details d
 			left join fetch d.product p
 			where s.company.id = :companyId
@@ -37,7 +38,7 @@ public interface SaleRepository extends JpaRepository<Sale, Long> {
 			    where s.company.id = :companyId
 			      and s.fecha >= :startDateTime
 			      and s.fecha < :endDateTime
-			      and s.estado = 'CONFIRMADA'
+			      and s.estado in ('CONFIRMADA', 'DEVUELTA_PARCIAL')
 			""")
 	long countByCompanyAndPeriod(Long companyId, LocalDateTime startDateTime, LocalDateTime endDateTime);
 
@@ -47,46 +48,10 @@ public interface SaleRepository extends JpaRepository<Sale, Long> {
 			    where s.company.id = :companyId
 			      and s.fecha >= :startDateTime
 			      and s.fecha < :endDateTime
-			      and s.estado = 'CONFIRMADA'
+			      and s.estado in ('CONFIRMADA', 'DEVUELTA_PARCIAL')
 			""")
 	BigDecimal sumByCompanyAndPeriod(Long companyId, LocalDateTime startDateTime, LocalDateTime endDateTime);
 
-	@Query("""
-			    select coalesce(sum(s.total), 0)
-			    from Sale s
-			    where s.company.id = :companyId
-			      and s.fecha >= :startDateTime
-			      and s.fecha < :endDateTime
-			      and s.estado = 'CONFIRMADA'
-			      and s.metodoPago = :paymentMethod
-			""")
-	BigDecimal sumByCompanyPeriodAndPaymentMethod(Long companyId, LocalDateTime startDateTime,
-			LocalDateTime endDateTime, String paymentMethod);
-
-	@Query("""
-			    select coalesce(sum(s.total), 0)
-			    from Sale s
-			    where s.company.id = :companyId
-			      and s.fecha >= :startDateTime
-			      and s.fecha < :endDateTime
-			      and s.estado = 'CONFIRMADA'
-			""")
-	BigDecimal sumByCompanyAndDateTimePeriod(Long companyId, LocalDateTime startDateTime,
-			LocalDateTime endDateTime);
-
-	@Query("""
-			    select coalesce(sum(s.total), 0)
-			    from Sale s
-			    where s.estado = 'CONFIRMADA'
-			      and exists (
-			          select 1
-			          from SalePayment p
-			          where p.sale = s
-			            and p.cashSession.id = :cashSessionId
-			      )
-			""")
-	BigDecimal sumConfirmedTotalByCashSession(Long cashSessionId);
-	
 	Optional<Sale> findByIdAndCompany_Id(Long id, Long companyId);
 
 	@Query("""
@@ -118,7 +83,7 @@ public interface SaleRepository extends JpaRepository<Sale, Long> {
 				sum(case when s.estado = 'CONFIRMADA' then 1 else 0 end),
 				coalesce(sum(case when s.estado = 'CONFIRMADA' then s.total else 0 end), 0),
 				sum(case when s.estado = 'ANULADA' then 1 else 0 end),
-				coalesce(sum(case when s.estado = 'ANULADA' then s.subtotal else 0 end), 0),
+				coalesce(sum(case when s.estado = 'ANULADA' then s.total else 0 end), 0),
 				sum(case when s.estado = 'DEVUELTA_PARCIAL' then 1 else 0 end),
 				coalesce(sum(case when s.estado = 'DEVUELTA_PARCIAL' then s.returnTotal else 0 end), 0),
 				sum(case when s.estado = 'DEVUELTA_TOTAL' then 1 else 0 end),

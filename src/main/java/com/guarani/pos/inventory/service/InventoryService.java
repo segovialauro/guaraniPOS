@@ -126,6 +126,7 @@ public class InventoryService {
 
     @Transactional
     public InventoryMovementResponse adjustStock(Long companyId, Long userId, InventoryAdjustRequest request) {
+        companyRepository.lockForOperations(companyId);
         authorizationService.checkPermission(companyId, userId, InventoryPermission.INVENTARIO_AJUSTAR);
 
         companyRepository.findById(companyId)

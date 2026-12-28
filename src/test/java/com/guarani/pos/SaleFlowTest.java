@@ -1,0 +1,162 @@
+package com.guarani.pos;
+
+import com.guarani.pos.cash.dto.*;
+import com.guarani.pos.cash.model.CashMovementType;
+import com.guarani.pos.cash.service.CashSessionService;
+import com.guarani.pos.sale.dto.*;
+import com.guarani.pos.product.dto.ProductRequest;
+import com.guarani.pos.product.service.ProductService;
+import com.guarani.pos.sale.service.SaleService;
+import com.guarani.pos.security.JwtUserDetails;
+import org.junit.jupiter.api.*;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.security.authentication.TestingAuthenticationToken;
+import org.springframework.security.core.context.SecurityContextHolder;
+
+import java.math.BigDecimal;
+import java.util.List;
+import java.util.concurrent.*;
+
+import static org.assertj.core.api.Assertions.*;
+
+class SaleFlowTest extends PostgresTestBase {
+    @Autowired CashSessionService cash;
+    @Autowired SaleService sales;
+    @Autowired JdbcTemplate db;
+    @Autowired ProductService products;
+
+    static BigDecimal amount(long n) { return BigDecimal.valueOf(n); }
+
+    @BeforeEach
+    void setup() {
+        assertThat(db.queryForObject("select current_schema()", String.class)).isEqualTo(SCHEMA);
+        db.execute("truncate venta, caja_turno, producto cascade");
+        db.update("insert into producto(id,empresa_id,codigo,nombre,precio_venta,stock_actual) values (1,1,'A','Test',10000,10)");
+        cash.open(1L, 1L, new CashOpenRequest(amount(5000), null));
+    }
+
+    SaleResponse sell(long user, int units, int paid, int debit) {
+        var token = new TestingAuthenticationToken("test", null, "ROLE_ADMIN_EMPRESA");
+        token.setDetails(new JwtUserDetails(user, 1L, "principal", "shared", "SHARED", "test", "ADMIN_EMPRESA"));
+        SecurityContextHolder.getContext().setAuthentication(token);
+        try {
+            var payments = new java.util.ArrayList<SalePaymentRequest>();
+            if (paid > 0) payments.add(new SalePaymentRequest("EFECTIVO", amount(paid), null));
+            if (debit > 0) payments.add(new SalePaymentRequest("TARJETA_DEBITO", amount(debit), null));
+            return sales.create(1L, user, new SaleCreateRequest(null, "EFECTIVO", amount(paid),
+                    amount(units * 10000L - paid - debit), null, payments,
+                    List.of(new SaleItemRequest(1L, amount(units), null))));
+        } finally {
+            SecurityContextHolder.clearContext();
+        }
+    }
+
+    SaleResponse refund(long id, int units) {
+        return sales.partialReturn(1L, 1L, id, new SaleReturnRequest("Test",
+                List.of(new SaleReturnItemRequest(1L, amount(units)))));
+    }
+
+    void stock(int expected) {
+        assertThat(db.queryForObject("select stock_actual from producto where id=1", BigDecimal.class))
+                .isEqualByComparingTo(amount(expected));
+    }
+
+    @Test
+    void mixedSaleAndPartialReturn() {
+        var sale = sell(1, 10, 60000, 40000);
+        stock(0);
+        refund(sale.id(), 3);
+        stock(3);
+        var report = sales.getReports(1L, 1L, null, null);
+        assertThat(report.summary().netTotal()).isEqualByComparingTo("70000");
+        assertThat(report.incidents().get(0).amount()).isEqualByComparingTo("30000");
+        assertThatThrownBy(() -> refund(sale.id(), 8)).isInstanceOf(IllegalArgumentException.class);
+        cash.registerMovement(1L, 1L, new CashMovementRequest(CashMovementType.INGRESO, amount(1000), "Test"));
+        cash.registerMovement(1L, 1L, new CashMovementRequest(CashMovementType.RETIRO, amount(500), "Test"));
+        var current = cash.getCurrent(1L, 1L);
+        assertThat(current.cashSystem()).isEqualByComparingTo("42000");
+        assertThat(current.debitCardSystem()).isEqualByComparingTo("28000");
+        assertThat(current.totalSystem()).isEqualByComparingTo("70000");
+        assertThat(sales.getOperationalSummary(1L, null).netOperationalTotal()).isEqualByComparingTo("70000");
+        var closed = cash.close(1L, 1L, new CashCloseRequest(amount(47500), null));
+        assertThat(closed.difference()).isZero();
+        assertThatThrownBy(() -> refund(sale.id(), 1)).hasMessageContaining("caja original");
+        stock(3);
+        assertThat(cash.getCloseReport(1L, 1L, closed.id()).totalSystem()).isEqualByComparingTo("70000");
+    }
+
+    @Test
+    void successiveReturnsExhaustDiscountedLine() {
+        var sale = sell(1, 3, 10000, 10000);
+        refund(sale.id(), 1);
+        refund(sale.id(), 1);
+        assertThat(refund(sale.id(), 1).total()).isZero();
+        assertThat(cash.getCurrent(1L, 1L).totalSystem()).isZero();
+        stock(10);
+    }
+
+    @Test
+    void cancellationOnlyOnce() {
+        var sale = sell(1, 2, 0, 18000);
+        assertThat(cash.getCurrent(1L, 1L).expectedCash()).isEqualByComparingTo("5000");
+        var request = new SaleCancelRequest("Test");
+        sales.cancel(1L, 1L, sale.id(), request);
+        assertThat(sales.getReports(1L, 1L, null, null).incidents().get(0).amount()).isEqualByComparingTo("18000");
+        assertThat(sales.getOperationalSummary(1L, null).canceledTotal()).isEqualByComparingTo("18000");
+        assertThatThrownBy(() -> sales.cancel(1L, 1L, sale.id(), request)).isInstanceOf(IllegalArgumentException.class);
+        stock(10);
+        assertThat(cash.getCurrent(1L, 1L).totalSystem()).isZero();
+    }
+
+    @Test
+    void productEditionCannotRestoreOldStock() {
+        sell(1, 2, 20000, 0);
+        products.update(1L, 1L, new ProductRequest("A", "Edited", null, null, amount(0), amount(10000),
+                null, null, amount(10), amount(0), "UNIDAD", "IVA_10", null, true));
+        stock(8);
+    }
+
+    @Test
+    void summaryIncludesAllSalesOfTheDay() {
+        db.update("""
+                insert into venta(empresa_id, numero_operacion, fecha, subtotal, total, metodo_pago, estado, creado_por_usuario_id)
+                select 1, 'sale-' || n, timestamp '2026-01-01 12:00', 100, 100, 'EFECTIVO', 'CONFIRMADA', 1
+                from generate_series(1,501) n
+                """);
+        var summary = sales.getOperationalSummary(1L, "2026-01-01");
+        assertThat(summary.confirmedCount()).isEqualTo(501);
+        assertThat(summary.netOperationalTotal()).isEqualByComparingTo("50100");
+    }
+
+    @Test
+    void twoCashiers() throws Exception {
+        db.update("update suscripcion_plan set max_open_cash_sessions=2");
+        db.update("insert into usuario(id,empresa_id,cedula,nombre_completo,password_hash,rol_codigo,estado) values(2,1,'test','test','test','ADMIN_EMPRESA','ACTIVO')");
+        cash.open(1L, 2L, new CashOpenRequest(amount(0), null));
+        var pool = Executors.newFixedThreadPool(2);
+        try {
+            var start = new CyclicBarrier(2);
+            var a = pool.submit(() -> { start.await(5, TimeUnit.SECONDS); return sell(1, 4, 40000, 0); });
+            var b = pool.submit(() -> { start.await(5, TimeUnit.SECONDS); return sell(2, 5, 50000, 0); });
+            assertThat(a.get(15, TimeUnit.SECONDS).operationNumber()).isNotEqualTo(b.get(15, TimeUnit.SECONDS).operationNumber());
+            stock(1);
+            var results = pool.invokeAll(List.<Callable<Boolean>>of(() -> lastUnit(1, start), () -> lastUnit(2, start)), 15, TimeUnit.SECONDS);
+            assertThat(List.of(results.get(0).get(), results.get(1).get())).containsExactlyInAnyOrder(true, false);
+            stock(0);
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    boolean lastUnit(long user, CyclicBarrier start) throws Exception {
+        start.await(5, TimeUnit.SECONDS);
+        try {
+            sell(user, 1, 10000, 0);
+            return true;
+        } catch (IllegalArgumentException ex) {
+            assertThat(ex).hasMessageContaining("Stock insuficiente");
+            return false;
+        }
+    }
+}
