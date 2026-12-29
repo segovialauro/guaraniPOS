@@ -138,6 +138,43 @@ class AccessTest extends PostgresTestBase {
     }
 
     @Test
+    void companyProfileIsScopedAndPreservesBilling() throws Exception {
+        long id = company("profile");
+        long other = company("unrelated");
+        cashier(id);
+        String path = "/api/config/mi-empresa";
+        String employee = token("profile");
+        http.perform(get(path).header("Authorization", employee)).andExpect(status().isForbidden());
+        http.perform(put(path).header("Authorization", employee).contentType("application/json")
+                .content("{\"name\":\"Blocked\"}")).andExpect(status().isForbidden());
+        var login = auth.login(new LoginRequest("profile", "100", "Temporary42"), "local");
+        String response = http.perform(post("/api/auth/change-temporary-password")
+                .header("Authorization", "Bearer " + login.token()).contentType("application/json")
+                .content("{\"newPassword\":\"ChangedProfile42\"}")).andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        String admin = "Bearer " + new com.fasterxml.jackson.databind.ObjectMapper().readTree(response).get("token").asText();
+        http.perform(put(path).header("Authorization", admin).contentType("application/json").content("""
+                {"companyId":%d,"code":"principal","name":" Libreria ","ruc":"123123-1","legalName":"Libros SA",
+                 "email":"admin@example.com","address":"Centro","phone":"0981000000","planCode":"PREMIUM"}
+                """.formatted(other))).andExpect(status().isOk()).andExpect(jsonPath("$.code").value("profile"))
+                .andExpect(jsonPath("$.name").value("Libreria"));
+        http.perform(get(path).header("Authorization", admin)).andExpect(jsonPath("$.email").value("admin@example.com"));
+        http.perform(get("/api/config/billing").header("Authorization", admin))
+                .andExpect(jsonPath("$.commercialName").value("Libreria")).andExpect(jsonPath("$.ruc").value("123123-1"));
+        assertThat(db.queryForObject("select nombre from empresa where id=?", String.class, other)).isEqualTo("unrelated");
+        var summary = companies.findAll("ADMIN_EMPRESA", "principal").stream()
+                .filter(c -> c.companyId() == id).findFirst().orElseThrow();
+        assertThat(summary.ruc()).isEqualTo("123123-1");
+        assertThat(summary.planCode()).isEqualTo("BASIC");
+        db.update("insert into configuracion_facturacion(empresa_id,document_type,ruc) values(?, 'INTERNO','original')", id);
+        http.perform(put(path).header("Authorization", admin).contentType("application/json")
+                .content("{\"name\":\"Nueva\",\"ruc\":\"\"}")).andExpect(status().isOk());
+        http.perform(get("/api/config/billing").header("Authorization", admin)).andExpect(jsonPath("$.ruc").value("original"));
+        http.perform(put(path).header("Authorization", admin).contentType("application/json")
+                .content("{\"name\":\"Nueva\",\"logoDataUrl\":\"invalid\"}")).andExpect(status().isBadRequest());
+    }
+
+    @Test
     void temporaryPasswordAndReset() throws Exception {
         long id = company("change");
         var login = auth.login(new LoginRequest("change", "100", "Temporary42"), "local");

@@ -11,6 +11,7 @@ import com.guarani.pos.billing.dto.BillingConfigResponse;
 import com.guarani.pos.billing.model.BillingConfig;
 import com.guarani.pos.billing.repository.BillingConfigRepository;
 import com.guarani.pos.company.model.Company;
+import com.guarani.pos.company.service.CompanyProfileService;
 import com.guarani.pos.company.repository.CompanyRepository;
 import com.guarani.pos.subscription.service.SubscriptionAccessService;
 
@@ -19,13 +20,16 @@ public class BillingConfigService {
 
     private final BillingConfigRepository billingConfigRepository;
     private final CompanyRepository companyRepository;
+    private final CompanyProfileService profiles;
     private final SubscriptionAccessService subscriptionAccessService;
 
     public BillingConfigService(BillingConfigRepository billingConfigRepository,
                                 CompanyRepository companyRepository,
+                                CompanyProfileService profiles,
                                 SubscriptionAccessService subscriptionAccessService) {
         this.billingConfigRepository = billingConfigRepository;
         this.companyRepository = companyRepository;
+        this.profiles = profiles;
         this.subscriptionAccessService = subscriptionAccessService;
     }
 
@@ -134,6 +138,7 @@ public class BillingConfigService {
 
     private BillingConfigResponse emptyResponse(Long companyId) {
         boolean electronicAllowed = isElectronicInvoiceAllowed(companyId);
+        var profile = profiles.get(companyId);
         return new BillingConfigResponse(
                 null,
                 null,
@@ -144,11 +149,11 @@ public class BillingConfigService {
                 null,
                 null,
                 null,
-                null,
-                null,
-                null,
-                null,
-                null,
+                profile.name(),
+                profile.legalName(),
+                profile.ruc(),
+                profile.phone(),
+                profile.address(),
                 null,
                 null,
                 null,
@@ -163,7 +168,7 @@ public class BillingConfigService {
                 electronicAllowed
                         ? "Aun no configuraste la factura electronica. Puedes cargar los datos SIFEN y dejarla lista para cuando tengas la firma digital."
                         : "Tu plan actual no incluye factura electronica. Debes pasar a Premium para habilitar esta configuracion.",
-                null,
+                profile.logoDataUrl(),
                 false,
                 false,
                 false,
@@ -258,11 +263,6 @@ public class BillingConfigService {
     }
 
     private boolean isElectronicInvoiceAllowed(Long companyId) {
-        try {
-            subscriptionAccessService.validateElectronicInvoiceEnabled(companyId);
-            return true;
-        } catch (IllegalArgumentException ex) {
-            return false;
-        }
+        return subscriptionAccessService.getActivePlan(companyId).isAllowElectronicInvoice();
     }
 }
