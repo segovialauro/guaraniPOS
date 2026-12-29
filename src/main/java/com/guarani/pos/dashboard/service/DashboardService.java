@@ -65,6 +65,7 @@ public class DashboardService {
 
         return new DashboardSummaryResponse(
                 company.getName(),
+                company.getLicenseDueDate(),
                 todaySalesCount,
                 todaySalesAmount == null ? BigDecimal.ZERO : todaySalesAmount,
                 monthSalesCount,

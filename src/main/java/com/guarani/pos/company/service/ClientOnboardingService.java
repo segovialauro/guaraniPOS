@@ -128,8 +128,7 @@ public class ClientOnboardingService {
             ClientOnboardingUpdateRequest request) {
         validateCanManageOnboarding(currentRole, currentTenantCode);
 
-        Company company = companyRepository.findById(companyId)
-                .orElseThrow(() -> new IllegalArgumentException("Empresa no encontrada."));
+        Company company = lockCompany(companyId);
 
         CompanySubscription subscription = companySubscriptionRepository.findByCompany_IdAndStatus(companyId, "ACTIVE")
                 .orElseThrow(() -> new IllegalArgumentException("La empresa no tiene un plan activo para actualizar."));
@@ -168,10 +167,7 @@ public class ClientOnboardingService {
             Long companyId,
             ClientAdminPasswordResetRequest request) {
         validateCanManageOnboarding(currentRole, currentTenantCode);
-        companyRepository.lockForOperations(companyId);
-
-        Company company = companyRepository.findById(companyId)
-                .orElseThrow(() -> new IllegalArgumentException("Empresa no encontrada."));
+        Company company = lockCompany(companyId);
 
         User admin = userRepository.findFirstByCompanyIdAndRoleCodeOrderByIdAsc(companyId, "ADMIN_EMPRESA")
                 .orElseThrow(() -> new IllegalArgumentException("No se encontró un administrador principal para esta empresa."));
@@ -196,8 +192,7 @@ public class ClientOnboardingService {
             Long companyId) {
         validateCanManageOnboarding(currentRole, currentTenantCode);
 
-        Company company = companyRepository.findById(companyId)
-                .orElseThrow(() -> new IllegalArgumentException("Empresa no encontrada."));
+        Company company = lockCompany(companyId);
 
         User admin = userRepository.findFirstByCompanyIdAndRoleCodeOrderByIdAsc(companyId, "ADMIN_EMPRESA")
                 .orElseThrow(() -> new IllegalArgumentException("No se encontro un administrador principal para esta empresa."));
@@ -220,8 +215,7 @@ public class ClientOnboardingService {
             Long companyId) {
         validateCanManageOnboarding(currentRole, currentTenantCode);
 
-        Company company = companyRepository.findById(companyId)
-                .orElseThrow(() -> new IllegalArgumentException("Empresa no encontrada."));
+        Company company = lockCompany(companyId);
 
         validateNotPrincipalTenant(company.getCode());
 
@@ -251,8 +245,7 @@ public class ClientOnboardingService {
             Long companyId) {
         validateCanManageOnboarding(currentRole, currentTenantCode);
 
-        Company company = companyRepository.findById(companyId)
-                .orElseThrow(() -> new IllegalArgumentException("Empresa no encontrada."));
+        Company company = lockCompany(companyId);
 
         validateNotPrincipalTenant(company.getCode());
 
@@ -284,8 +277,7 @@ public class ClientOnboardingService {
             ClientLicenseUpdateRequest request) {
         validateCanManageOnboarding(currentRole, currentTenantCode);
 
-        Company company = companyRepository.findById(companyId)
-                .orElseThrow(() -> new IllegalArgumentException("Empresa no encontrada."));
+        Company company = lockCompany(companyId);
         User actor = userRepository.findById(currentUserId)
                 .orElseThrow(() -> new IllegalArgumentException("Usuario autenticado no encontrado."));
 
@@ -381,6 +373,12 @@ public class ClientOnboardingService {
                 company.getStatus(),
                 company.getLicenseStatus(),
                 company.getLicenseDueDate());
+    }
+
+    private Company lockCompany(Long companyId) {
+        Company company = companyRepository.lockForOperations(companyId);
+        if (company == null) throw new IllegalArgumentException("Empresa no encontrada.");
+        return company;
     }
 
     private void validateCanManageOnboarding(String currentRole, String currentTenantCode) {

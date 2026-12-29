@@ -27,8 +27,15 @@ class ProductionStartupTest extends PostgresTestBase {
     @Test
     void bootsAndAuthenticatesOnFreshSchema(@Autowired MockMvc http) throws Exception {
         http.perform(get("/api/health")).andExpect(status().isOk());
-        http.perform(post("/api/auth/login").contentType("application/json").content("""
+        var login = http.perform(post("/api/auth/login").contentType("application/json").content("""
                 {"tenantCode":"principal","cedula":"1000001","password":"%s"}
-                """.formatted(PASSWORD))).andExpect(status().isOk());
+                """.formatted(PASSWORD))).andExpect(status().isOk()).andReturn();
+        String token = new com.fasterxml.jackson.databind.ObjectMapper()
+                .readTree(login.getResponse().getContentAsString()).get("token").asText();
+        http.perform(get("/api/admin/clientes/pagos").param("month", "2026-12")
+                .header("Authorization", "Bearer " + token)).andExpect(status().isOk())
+                .andExpect(content().json("[]"));
+        http.perform(get("/api/admin/clientes/pagos/estimaciones").header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk()).andExpect(content().json("[]"));
     }
 }

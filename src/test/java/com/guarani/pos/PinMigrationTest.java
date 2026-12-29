@@ -25,7 +25,7 @@ class PinMigrationTest {
                 config.target("5").load().migrate();
                 sql.execute("insert into usuario(empresa_id,cedula,nombre_completo,password_hash,quick_pin,rol_codigo,estado) values(1,'222','Test','unused','0123','CAJERO','ACTIVO')");
                 var upgrade = Flyway.configure().schemas(schema).dataSource(url, "postgres", password)
-                        .javaMigrations(new V6__secure_user_access(protector)).load();
+                        .target("6").javaMigrations(new V6__secure_user_access(protector)).load();
                 assertThat(upgrade.migrate().migrationsExecuted).isEqualTo(1);
                 assertThat(upgrade.migrate().migrationsExecuted).isZero();
                 try (var rows = sql.executeQuery("select quick_pin from usuario order by id")) {

@@ -4,6 +4,7 @@ import java.math.BigDecimal;
 
 public record DashboardSummaryResponse(
         String companyName,
+        java.time.LocalDate licenseDueDate,
         long todaySalesCount,
         BigDecimal todaySalesAmount,
         long monthSalesCount,
