@@ -29,6 +29,8 @@ public interface CustomerRepository extends JpaRepository<Customer, Long> {
             lower(c.nombre) like lower(concat('%', :q, '%'))
             or lower(coalesce(c.documento, '')) like lower(concat('%', :q, '%'))
             or lower(coalesce(c.ruc, '')) like lower(concat('%', :q, '%'))
+            or replace(replace(c.documento, '.', ''), ' ', '') like concat('%', :q, '%')
+            or replace(replace(c.ruc, '.', ''), ' ', '') like concat('%', :q, '%')
             or lower(coalesce(c.telefono, '')) like lower(concat('%', :q, '%'))
           )
         order by c.nombre asc

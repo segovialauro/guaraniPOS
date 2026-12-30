@@ -3,6 +3,7 @@ package com.guarani.pos.customer.controller;
 import com.guarani.pos.customer.dto.CustomerRequest;
 import com.guarani.pos.customer.dto.CustomerResponse;
 import com.guarani.pos.customer.service.CustomerService;
+import com.guarani.pos.customer.service.DnitService;
 import com.guarani.pos.security.SecurityUtils;
 import jakarta.validation.Valid;
 import org.springframework.web.bind.annotation.*;
@@ -16,8 +17,16 @@ public class CustomerController {
 
     private final CustomerService customerService;
 
-    public CustomerController(CustomerService customerService) {
+    private final DnitService dnit;
+
+    public CustomerController(CustomerService customerService, DnitService dnit) {
         this.customerService = customerService;
+        this.dnit = dnit;
+    }
+
+    @PostMapping("/dnit")
+    public DnitService.Result lookup(@RequestBody Map<String, String> request) {
+        return dnit.lookup(SecurityUtils.getCurrentCompanyId(), java.util.Objects.toString(request.get("numero"), ""));
     }
 
     @GetMapping

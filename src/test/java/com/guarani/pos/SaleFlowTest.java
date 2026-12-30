@@ -49,6 +49,7 @@ class SaleFlowTest extends PostgresTestBase {
                 List.of(new BudgetItemRequest(1L, amount(2), null))));
         assertThatThrownBy(() -> budgets.send(1L, 1L, quote.id())).hasMessageContaining("no encontrado");
         var first = budgets.send(1L, 301L, quote.id());
+        assertThat(sales.getReports(1L, 1L, null, null).bySeller()).isEmpty();
         assertThat(budgets.pending(1L, null)).hasSize(1);
         assertThat(budgets.pending(1L, 1L)).isEmpty();
         assertThat(budgets.pending(2L, null)).isEmpty();
@@ -80,6 +81,22 @@ class SaleFlowTest extends PostgresTestBase {
         var ticket = sales.getTicket(1L, 1L, budgets.findRecent(1L, 301L).get(0).saleId());
         assertThat(ticket.sellerName()).isEqualTo("Seller");
         assertThat(ticket.cashierName()).isNotEqualTo(ticket.sellerName());
+        sell(1, 1, 9000, 0);
+        var report = sales.getReports(1L, 1L, null, null);
+        assertThat(report.byCashier()).hasSize(1);
+        assertThat(report.bySeller()).hasSize(2);
+        var seller = report.bySeller().get(0);
+        assertThat(seller.sellerId()).isEqualTo(301L);
+        assertThat(seller.sellerName()).isEqualTo(ticket.sellerName());
+        assertThat(seller.orderCount()).isOne();
+        assertThat(seller.directCount()).isZero();
+        assertThat(seller.netTotal()).isEqualByComparingTo("20000");
+        var direct = report.bySeller().get(1);
+        assertThat(direct.sellerId()).isEqualTo(1L);
+        assertThat(direct.directCount()).isOne();
+        assertThat(direct.discountTotal()).isEqualByComparingTo("1000");
+        assertThat(direct.netTotal().add(seller.netTotal())).isEqualByComparingTo(report.summary().netTotal());
+        assertThat(sales.getReports(1L, 1L, "2000-01-01", "2000-01-01").bySeller()).isEmpty();
         assertThat(db.queryForObject("select count(*) from presupuesto p join venta v on p.venta_id=v.id where p.creado_por_usuario_id=301 and v.creado_por_usuario_id=1", Integer.class)).isOne();
     }
 
@@ -127,6 +144,8 @@ class SaleFlowTest extends PostgresTestBase {
         stock(3);
         var report = sales.getReports(1L, 1L, null, null);
         assertThat(report.summary().netTotal()).isEqualByComparingTo("70000");
+        assertThat(report.bySeller().get(0).netTotal()).isEqualByComparingTo("70000");
+        assertThat(report.bySeller().get(0).returnTotal()).isEqualByComparingTo("30000");
         assertThat(report.incidents().get(0).amount()).isEqualByComparingTo("30000");
         assertThatThrownBy(() -> refund(sale.id(), 8)).isInstanceOf(IllegalArgumentException.class);
         cash.registerMovement(1L, 1L, new CashMovementRequest(CashMovementType.INGRESO, amount(1000), "Test"));
@@ -159,6 +178,10 @@ class SaleFlowTest extends PostgresTestBase {
         assertThat(cash.getCurrent(1L, 1L).expectedCash()).isEqualByComparingTo("5000");
         var request = new SaleCancelRequest("Test");
         sales.cancel(1L, 1L, sale.id(), request);
+        var canceled = sales.getReports(1L, 1L, null, null).bySeller().get(0);
+        assertThat(canceled.canceledCount()).isOne();
+        assertThat(canceled.netTotal()).isZero();
+        assertThat(canceled.averageTicket()).isZero();
         assertThat(sales.getReports(1L, 1L, null, null).incidents().get(0).amount()).isEqualByComparingTo("18000");
         assertThat(sales.getOperationalSummary(1L, null).canceledTotal()).isEqualByComparingTo("18000");
         assertThatThrownBy(() -> sales.cancel(1L, 1L, sale.id(), request)).isInstanceOf(IllegalArgumentException.class);

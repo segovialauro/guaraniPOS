@@ -4,6 +4,7 @@ import static com.guarani.pos.sale.security.SalePermission.VENTA_CREAR;
 import static com.guarani.pos.sale.security.SalePermission.VENTA_ANULAR;
 import static com.guarani.pos.sale.security.SalePermission.VENTA_DEVOLVER;
 import static com.guarani.pos.sale.security.SalePermission.VENTA_TICKET_DESCARGAR;
+import static com.guarani.pos.sale.security.SalePermission.REPORTE_VENDEDORES;
 import static com.guarani.pos.sale.security.SalePermission.VENTA_TICKET_VER;
 
 import java.io.ByteArrayOutputStream;
@@ -280,7 +281,36 @@ public class SaleService {
                 .map(ProductAccumulator::toResponse)
                 .toList();
 
-        return new SalesReportResponse(summary, byDayRows, byCashierRows, topProducts, incidents);
+        var sellers = authorizationService.hasPermission(companyId, userId, REPORTE_VENDEDORES)
+                ? sellerReport(companyId, fromDate, toDate, periodSales) : null;
+        return new SalesReportResponse(summary, byDayRows, byCashierRows, sellers, topProducts, incidents);
+    }
+
+    private List<SalesReportResponse.Seller> sellerReport(Long companyId, LocalDateTime from, LocalDateTime to,
+                                                          List<Sale> sales) {
+        Map<Long, SaleRepository.OrderSeller> orders = new LinkedHashMap<>();
+        for (var order : saleRepository.reportOrderSellers(companyId, from, to)) {
+            orders.put(order.getSaleId(), order);
+        }
+        Map<Long, SellerAccumulator> sellers = new LinkedHashMap<>();
+        for (Sale sale : sales) {
+            var order = orders.get(sale.getId());
+            User cashier = sale.getCreatedBy();
+            Long id = order != null ? order.getSellerId() : cashier != null ? cashier.getId() : 0L;
+            String name = order != null ? order.getSellerName() : cashier != null ? cashier.getFullName() : null;
+            var row = sellers.computeIfAbsent(id, key -> new SellerAccumulator(key, name));
+            if ("ANULADA".equalsIgnoreCase(sale.getEstado())) {
+                row.canceled++;
+            } else {
+                row.totals.addSale(sale);
+                if (order != null) row.orders++;
+            }
+        }
+        return sellers.values().stream().map(SellerAccumulator::toResponse)
+                .sorted(Comparator.comparing(SalesReportResponse.Seller::netTotal).reversed()
+                        .thenComparing(SalesReportResponse.Seller::sellerName)
+                        .thenComparing(SalesReportResponse.Seller::sellerId))
+                .toList();
     }
 
     @Transactional
@@ -593,6 +623,25 @@ public class SaleService {
             return BigDecimal.ZERO;
         }
         return total.divide(BigDecimal.valueOf(count), 2, RoundingMode.HALF_UP);
+    }
+
+    private final class SellerAccumulator {
+        private final Long id;
+        private final String name;
+        private final ReportAccumulator totals = new ReportAccumulator();
+        private long orders;
+        private long canceled;
+
+        SellerAccumulator(Long id, String name) {
+            this.id = id;
+            this.name = name == null ? "Sin usuario" : name;
+        }
+
+        SalesReportResponse.Seller toResponse() {
+            return new SalesReportResponse.Seller(id, name, orders, totals.salesCount - orders, canceled,
+                    totals.grossTotal, totals.discountTotal, totals.returnTotal, totals.netTotal,
+                    calculateAverage(totals.netTotal, totals.salesCount));
+        }
     }
 
     private final class ReportAccumulator {

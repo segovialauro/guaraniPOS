@@ -20,6 +20,20 @@ public interface SaleRepository extends JpaRepository<Sale, Long> {
             """)
     Optional<String> orderSeller(Long companyId, Long saleId);
 
+    interface OrderSeller {
+        Long getSaleId();
+        Long getSellerId();
+        String getSellerName();
+    }
+
+    @Query("""
+            select s.id as saleId, u.id as sellerId, u.fullName as sellerName
+            from Budget b join b.convertedSale s join b.createdBy u
+            where b.company.id = :companyId and s.company.id = :companyId and u.company.id = :companyId
+              and b.dispatchId is not null and s.fecha >= :fromDate and s.fecha < :toDate
+            """)
+    List<OrderSeller> reportOrderSellers(Long companyId, LocalDateTime fromDate, LocalDateTime toDate);
+
 	List<Sale> findTop20ByCompanyIdOrderByFechaDesc(Long companyId);
 
 	@Query("""

@@ -20,6 +20,7 @@ import static com.guarani.pos.sale.security.SalePermission.VENTA_ANULAR;
 import static com.guarani.pos.sale.security.SalePermission.VENTA_CREAR;
 import static com.guarani.pos.sale.security.SalePermission.VENTA_DEVOLVER;
 import static com.guarani.pos.sale.security.SalePermission.VENTA_TICKET_DESCARGAR;
+import static com.guarani.pos.sale.security.SalePermission.REPORTE_VENDEDORES;
 import static com.guarani.pos.sale.security.SalePermission.VENTA_TICKET_VER;
 
 import java.util.LinkedHashSet;
@@ -66,6 +67,7 @@ public class AuthorizationService {
             case "VENDEDOR" -> permissions.addAll(Set.of("CATALOGO_VER", "CLIENTE_VER", "CLIENTE_CREAR",
                     "PRESUPUESTO_CREAR", "PRESUPUESTO_VER_PROPIOS"));
             case "SUPER_ADMIN", "ADMIN_EMPRESA" -> {
+                permissions.add(REPORTE_VENDEDORES);
                 permissions.add(INVENTARIO_VER);
                 permissions.add(INVENTARIO_AJUSTAR);
                 permissions.add(COMPRAS_VER);
@@ -89,6 +91,7 @@ public class AuthorizationService {
                 permissions.add(VENTA_TICKET_DESCARGAR);
             }
             case "SUPERVISOR" -> {
+                permissions.add(REPORTE_VENDEDORES);
                 permissions.add(INVENTARIO_VER);
                 permissions.add(INVENTARIO_AJUSTAR);
                 permissions.add(COMPRAS_VER);

@@ -82,6 +82,8 @@ class AccessTest extends PostgresTestBase {
         for (var url : new String[]{"/api/ventas", "/api/productos", "/api/presupuestos/1/convertir"}) {
             http.perform(post(url).header("Authorization", token)).andExpect(status().isForbidden());
         }
+        http.perform(post("/api/clientes/dnit").header("Authorization", token).contentType("application/json")
+                .content("{\"numero\":\"1234567\"}")).andExpect(status().isForbidden());
         http.perform(post("/api/clientes").header("Authorization", token).contentType("application/json")
                 .content("{\"nombre\":\"Prueba\",\"documento\":\"123123\",\"activo\":true}"))
                 .andExpect(status().isOk());
@@ -241,7 +243,8 @@ class AccessTest extends PostgresTestBase {
         for (String url : new String[]{"/api/usuarios", "/api/config/billing"}) {
             http.perform(get(url).header("Authorization", bearer)).andExpect(status().isForbidden());
         }
-        for (String query : new String[]{"jUaN", "1234"}) {
+        db.update("update cliente set ruc='1.234.567-9' where empresa_id=? and documento='1234567'", first);
+        for (String query : new String[]{"jUaN", "1234", "1234567-9"}) {
             http.perform(get("/api/clientes").param("q", query).header("Authorization", bearer))
                     .andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(1))
                     .andExpect(jsonPath("$[0].nombre").value("Juan Perez"))
