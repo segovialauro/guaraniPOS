@@ -4,6 +4,8 @@ import com.guarani.pos.customer.dto.CustomerRequest;
 import com.guarani.pos.customer.dto.CustomerResponse;
 import com.guarani.pos.customer.service.CustomerService;
 import com.guarani.pos.customer.service.DnitService;
+import com.guarani.pos.customer.service.DnitRegistry;
+import com.guarani.pos.customer.service.DnitIndex;
 import com.guarani.pos.security.SecurityUtils;
 import jakarta.validation.Valid;
 import org.springframework.web.bind.annotation.*;
@@ -19,9 +21,17 @@ public class CustomerController {
 
     private final DnitService dnit;
 
-    public CustomerController(CustomerService customerService, DnitService dnit) {
+    private final DnitRegistry registry;
+
+    public CustomerController(CustomerService customerService, DnitService dnit, DnitRegistry registry) {
         this.customerService = customerService;
         this.dnit = dnit;
+        this.registry = registry;
+    }
+
+    @PostMapping("/padron")
+    public DnitIndex.Entry lookupRegistry(@RequestBody Map<String, String> request) {
+        return registry.lookup(request.get("numero"));
     }
 
     @PostMapping("/dnit")

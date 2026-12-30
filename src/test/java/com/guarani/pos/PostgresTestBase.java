@@ -19,6 +19,7 @@ abstract class PostgresTestBase {
 
     @DynamicPropertySource
     static void database(DynamicPropertyRegistry properties) {
+        properties.add("dnit.enabled", () -> "false");
         properties.add("spring.datasource.url", () -> URL + "?currentSchema=" + SCHEMA);
         properties.add("spring.datasource.username", () -> "postgres");
         properties.add("spring.datasource.password", () -> PASSWORD);

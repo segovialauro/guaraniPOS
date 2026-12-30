@@ -82,6 +82,8 @@ class AccessTest extends PostgresTestBase {
         for (var url : new String[]{"/api/ventas", "/api/productos", "/api/presupuestos/1/convertir"}) {
             http.perform(post(url).header("Authorization", token)).andExpect(status().isForbidden());
         }
+        http.perform(post("/api/clientes/padron").header("Authorization", token).contentType("application/json")
+                .content("{\"numero\":\"1234567\"}")).andExpect(status().isForbidden());
         http.perform(post("/api/clientes/dnit").header("Authorization", token).contentType("application/json")
                 .content("{\"numero\":\"1234567\"}")).andExpect(status().isForbidden());
         http.perform(post("/api/clientes").header("Authorization", token).contentType("application/json")
