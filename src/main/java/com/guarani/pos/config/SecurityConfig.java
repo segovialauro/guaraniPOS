@@ -44,8 +44,9 @@ public class SecurityConfig {
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers("/api/auth/login", "/api/auth/quick-pin", "/api/health", "/api/public/**").permitAll()
                         .requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
+                        .requestMatchers("/api/admin/clientes", "/api/admin/clientes/**").hasRole("SUPER_ADMIN")
                         .requestMatchers("/api/config/billing", "/api/config/mi-empresa",
-                                "/api/usuarios", "/api/usuarios/**").hasRole("ADMIN_EMPRESA")
+                                "/api/usuarios", "/api/usuarios/**").hasAnyRole("ADMIN_EMPRESA", "SUPER_ADMIN")
                         .anyRequest().authenticated());
 
         http.addFilterBefore(jwtAuthenticationFilter, UsernamePasswordAuthenticationFilter.class);

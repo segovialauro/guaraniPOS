@@ -58,6 +58,11 @@ public class CompanyAccessGuardService {
 
     public void validateAccess(User user) {
         Company company = user.getCompany();
+        if ("SUPER_ADMIN".equals(user.getRoleCode()) &&
+                (!isPrincipalTenant(company.getCode()) || company.getId() != 1L ||
+                 user.getId() != 1L || !"1000001".equals(user.getCedula()))) {
+            throw new IllegalStateException("Cuenta de plataforma inválida.");
+        }
         if (!"ACTIVO".equalsIgnoreCase(user.getStatus())) {
             throw new IllegalStateException("Tu usuario ya no tiene acceso activo.");
         }

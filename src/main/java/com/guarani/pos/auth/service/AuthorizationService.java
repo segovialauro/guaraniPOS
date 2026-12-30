@@ -63,7 +63,7 @@ public class AuthorizationService {
         Set<String> permissions = new LinkedHashSet<>();
 
         switch (role) {
-            case "ADMIN_EMPRESA" -> {
+            case "SUPER_ADMIN", "ADMIN_EMPRESA" -> {
                 permissions.add(INVENTARIO_VER);
                 permissions.add(INVENTARIO_AJUSTAR);
                 permissions.add(COMPRAS_VER);

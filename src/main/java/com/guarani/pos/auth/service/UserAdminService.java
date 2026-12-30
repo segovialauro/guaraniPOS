@@ -75,7 +75,7 @@ public class UserAdminService {
         User user = userRepository.findByIdAndCompanyId(userId, companyId)
                 .orElseThrow(() -> new IllegalArgumentException("Usuario no encontrado."));
 
-        if (user.getRoleCode().startsWith("ADMIN")) {
+        if (!"CAJERO".equals(user.getRoleCode()) && !"SUPERVISOR".equals(user.getRoleCode())) {
             throw new IllegalArgumentException("No se puede cambiar el estado del administrador desde Usuarios.");
         }
         if (active && !"ACTIVO".equals(user.getStatus())) checkCapacity(companyId);

@@ -49,7 +49,7 @@ public class UserAdminController {
 
     private void validateAdminRole() {
         String role = SecurityUtils.getCurrentRole();
-        if (role == null || !role.trim().toUpperCase().startsWith("ADMIN")) {
+        if (!"ADMIN_EMPRESA".equals(role) && !"SUPER_ADMIN".equals(role)) {
             throw new IllegalArgumentException("Solo un administrador puede gestionar usuarios.");
         }
     }

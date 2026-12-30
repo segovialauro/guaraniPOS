@@ -30,7 +30,7 @@ class AccessTest extends PostgresTestBase {
 
     @Test
     void paymentWithoutExtensionAndCalendarRenewal() {
-        String role = "ADMIN_EMPRESA";
+        String role = "SUPER_ADMIN";
         long id = company("calendar");
         var today = LocalDate.now(java.time.ZoneId.of("America/Asuncion"));
         var due = LocalDate.of(today.getYear() + 1, 1, 31);
@@ -56,7 +56,7 @@ class AccessTest extends PostgresTestBase {
 
     @Test
     void paidRenewalsAreAtomicAndRestricted() {
-        String role = "ADMIN_EMPRESA";
+        String role = "SUPER_ADMIN";
         long id = company("renewal");
         var today = LocalDate.now(java.time.ZoneId.of("America/Asuncion"));
         var expired = today.minusDays(10);
@@ -84,7 +84,7 @@ class AccessTest extends PostgresTestBase {
     }
 
     long company(String code) {
-        return companies.create("ADMIN_EMPRESA", "principal", new ClientOnboardingRequest(
+        return companies.create("SUPER_ADMIN", "principal", new ClientOnboardingRequest(
                 code, code, null, "BASIC", "100", "Administrador", "Temporary42")).companyId();
     }
 
@@ -94,6 +94,21 @@ class AccessTest extends PostgresTestBase {
 
     String token(String tenant) {
         return "Bearer " + auth.quickPin(new QuickPinRequest(tenant, "0256"), "local").token();
+    }
+
+    @Test
+    void onlyOwnerCanManageSaas() {
+        assertThatThrownBy(() -> companies.findAll("ADMIN_EMPRESA", "principal"))
+                .isInstanceOf(ForbiddenOperationException.class);
+        assertThatThrownBy(() -> payments.estimates("ADMIN_EMPRESA", "principal"))
+                .isInstanceOf(ForbiddenOperationException.class);
+        assertThatThrownBy(() -> companies.findAll("SUPER_ADMIN", "otro"))
+                .isInstanceOf(ForbiddenOperationException.class);
+        assertThatThrownBy(() -> users.create(1L, new UserAdminRequest(
+                "900", "Otro", "Password42", null, "SUPER_ADMIN", true)))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> users.changeStatus(1L, 1L, false))
+                .isInstanceOf(IllegalArgumentException.class);
     }
 
     @Test
@@ -153,6 +168,9 @@ class AccessTest extends PostgresTestBase {
                 .content("{\"newPassword\":\"ChangedProfile42\"}")).andExpect(status().isOk())
                 .andReturn().getResponse().getContentAsString();
         String admin = "Bearer " + new com.fasterxml.jackson.databind.ObjectMapper().readTree(response).get("token").asText();
+        http.perform(get("/api/admin/clientes").header("Authorization", admin)).andExpect(status().isForbidden());
+        http.perform(get("/api/admin/clientes/pagos/estimaciones").header("Authorization", admin))
+                .andExpect(status().isForbidden());
         http.perform(put(path).header("Authorization", admin).contentType("application/json").content("""
                 {"companyId":%d,"code":"principal","name":" Libreria ","ruc":"123123-1","legalName":"Libros SA",
                  "email":"admin@example.com","address":"Centro","phone":"0981000000","planCode":"PREMIUM"}
@@ -162,7 +180,7 @@ class AccessTest extends PostgresTestBase {
         http.perform(get("/api/config/billing").header("Authorization", admin))
                 .andExpect(jsonPath("$.commercialName").value("Libreria")).andExpect(jsonPath("$.ruc").value("123123-1"));
         assertThat(db.queryForObject("select nombre from empresa where id=?", String.class, other)).isEqualTo("unrelated");
-        var summary = companies.findAll("ADMIN_EMPRESA", "principal").stream()
+        var summary = companies.findAll("SUPER_ADMIN", "principal").stream()
                 .filter(c -> c.companyId() == id).findFirst().orElseThrow();
         assertThat(summary.ruc()).isEqualTo("123123-1");
         assertThat(summary.planCode()).isEqualTo("BASIC");
@@ -192,7 +210,7 @@ class AccessTest extends PostgresTestBase {
         http.perform(get("/api/usuarios").header("Authorization", bearer))
                 .andExpect(status().isOk()).andExpect(jsonPath("$[1].hasQuickPin").value(true))
                 .andExpect(jsonPath("$[1].quickPin").doesNotExist());
-        companies.resetAdminPassword("ADMIN_EMPRESA", "principal", id, new ClientAdminPasswordResetRequest("Another42"));
+        companies.resetAdminPassword("SUPER_ADMIN", "principal", id, new ClientAdminPasswordResetRequest("Another42"));
         http.perform(get("/api/usuarios").header("Authorization", bearer)).andExpect(status().isUnauthorized());
     }
 

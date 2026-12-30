@@ -756,7 +756,7 @@ public class SaleService {
     private String normalizeRole(String roleCode) {
         String normalized = roleCode == null ? "" : roleCode.trim().toUpperCase(Locale.ROOT);
 
-        if (normalized.startsWith("ADMIN")) {
+        if (normalized.equals("SUPER_ADMIN") || normalized.startsWith("ADMIN")) {
             return "ADMIN_EMPRESA";
         }
         if (normalized.startsWith("SUPERVISOR")) {

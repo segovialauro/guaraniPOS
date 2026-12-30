@@ -1,5 +1,7 @@
 package com.guarani.pos.company.service;
 
+import com.guarani.pos.security.PlatformOwner;
+
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.List;
@@ -71,6 +73,7 @@ public class ClientOnboardingService {
         validateCanManageOnboarding(currentRole, currentTenantCode);
 
         return companyRepository.findAllByOrderByNameAsc().stream()
+                .filter(company -> !PRINCIPAL_TENANT_CODE.equalsIgnoreCase(company.getCode()))
                 .map(this::toSummaryResponse)
                 .toList();
     }
@@ -217,7 +220,6 @@ public class ClientOnboardingService {
 
         Company company = lockCompany(companyId);
 
-        validateNotPrincipalTenant(company.getCode());
 
         CompanySubscription subscription = companySubscriptionRepository.findFirstByCompany_IdOrderByStartDateDesc(companyId)
                 .orElseThrow(() -> new IllegalArgumentException("La empresa no tiene una suscripcion registrada."));
@@ -247,7 +249,6 @@ public class ClientOnboardingService {
 
         Company company = lockCompany(companyId);
 
-        validateNotPrincipalTenant(company.getCode());
 
         CompanySubscription subscription = companySubscriptionRepository.findFirstByCompany_IdOrderByStartDateDesc(companyId)
                 .orElseThrow(() -> new IllegalArgumentException("La empresa no tiene una suscripcion registrada."));
@@ -281,7 +282,6 @@ public class ClientOnboardingService {
         User actor = userRepository.findById(currentUserId)
                 .orElseThrow(() -> new IllegalArgumentException("Usuario autenticado no encontrado."));
 
-        validateNotPrincipalTenant(company.getCode());
 
         LocalDate newDueDate = request.licenseDueDate();
         if (newDueDate == null) {
@@ -378,25 +378,17 @@ public class ClientOnboardingService {
     private Company lockCompany(Long companyId) {
         Company company = companyRepository.lockForOperations(companyId);
         if (company == null) throw new IllegalArgumentException("Empresa no encontrada.");
+        validateNotPrincipalTenant(company.getCode());
         return company;
     }
 
     private void validateCanManageOnboarding(String currentRole, String currentTenantCode) {
-        String normalizedRole = currentRole == null ? "" : currentRole.trim().toUpperCase(Locale.ROOT);
-        String normalizedTenant = currentTenantCode == null ? "" : currentTenantCode.trim().toLowerCase(Locale.ROOT);
-
-        if (!normalizedRole.startsWith("ADMIN")) {
-            throw new IllegalArgumentException("Solo un administrador puede dar de alta nuevas empresas.");
-        }
-
-        if (!PRINCIPAL_TENANT_CODE.equals(normalizedTenant)) {
-            throw new IllegalArgumentException("Solo el tenant principal puede dar de alta nuevas empresas.");
-        }
+        PlatformOwner.require(currentRole, currentTenantCode);
     }
 
     private void validateNotPrincipalTenant(String tenantCode) {
         if (tenantCode != null && PRINCIPAL_TENANT_CODE.equalsIgnoreCase(tenantCode.trim())) {
-            throw new IllegalArgumentException("No se puede suspender ni reactivar el tenant principal desde este modulo.");
+            throw new IllegalArgumentException("La empresa principal no se administra desde Alta de clientes.");
         }
     }
 

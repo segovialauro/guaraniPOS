@@ -29,9 +29,18 @@ class ProductionStartupTest extends PostgresTestBase {
         http.perform(get("/api/health")).andExpect(status().isOk());
         var login = http.perform(post("/api/auth/login").contentType("application/json").content("""
                 {"tenantCode":"principal","cedula":"1000001","password":"%s"}
-                """.formatted(PASSWORD))).andExpect(status().isOk()).andReturn();
+                """.formatted(PASSWORD))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.role").value("SUPER_ADMIN")).andReturn();
         String token = new com.fasterxml.jackson.databind.ObjectMapper()
                 .readTree(login.getResponse().getContentAsString()).get("token").asText();
+        http.perform(get("/api/admin/clientes").header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk()).andExpect(content().json("[]"));
+        for (String url : new String[]{"/api/usuarios", "/api/config/mi-empresa", "/api/config/billing"}) {
+            http.perform(get(url).header("Authorization", "Bearer " + token)).andExpect(status().isOk());
+        }
+        http.perform(get("/api/auth/me/permissions").header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk()).andExpect(content().string(org.hamcrest.Matchers.containsString("CAJA_ABRIR")))
+                .andExpect(content().string(org.hamcrest.Matchers.containsString("VENTA_CREAR")));
         http.perform(get("/api/admin/clientes/pagos").param("month", "2026-12")
                 .header("Authorization", "Bearer " + token)).andExpect(status().isOk())
                 .andExpect(content().json("[]"));

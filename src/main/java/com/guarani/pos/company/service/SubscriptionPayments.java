@@ -11,7 +11,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import com.guarani.pos.company.dto.ClientLicenseUpdateRequest;
 import com.guarani.pos.company.repository.CompanyRepository;
-import com.guarani.pos.shared.exception.ForbiddenOperationException;
+import com.guarani.pos.security.PlatformOwner;
 import com.guarani.pos.subscription.repository.CompanySubscriptionRepository;
 import jakarta.validation.constraints.*;
 
@@ -28,7 +28,7 @@ public class SubscriptionPayments {
     public record Estimate(long companyId, String planCode, long monthlyAmount) {}
 
     public List<Estimate> estimates(String role, String tenant) {
-        authorize(role, tenant);
+        PlatformOwner.require(role, tenant);
         return db.query("""
                 select distinct on (empresa_id, plan_codigo) empresa_id, plan_codigo,
                        round(importe::numeric / meses) as mensual
@@ -50,14 +50,9 @@ public class SubscriptionPayments {
         this.onboarding = onboarding;
     }
 
-    private void authorize(String role, String tenant) {
-        if (!"ADMIN_EMPRESA".equals(role) || !"principal".equalsIgnoreCase(tenant)) {
-            throw new ForbiddenOperationException("Solo el administrador principal puede consultar o registrar cobros.");
-        }
-    }
 
     public List<Payment> list(String role, String tenant, YearMonth month, Long companyId) {
-        authorize(role, tenant);
+        PlatformOwner.require(role, tenant);
         if ((month == null) == (companyId == null)) {
             throw new IllegalArgumentException("Indique un mes o una empresa.");
         }
@@ -78,7 +73,7 @@ public class SubscriptionPayments {
 
     @Transactional
     public Payment record(String role, String tenant, long actor, long companyId, Request req) {
-        authorize(role, tenant);
+        PlatformOwner.require(role, tenant);
         var company = companies.lockForOperations(companyId);
         if (company == null || "principal".equalsIgnoreCase(company.getCode())) {
             throw new IllegalArgumentException("Seleccioná una empresa cliente.");
