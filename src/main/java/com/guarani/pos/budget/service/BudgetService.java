@@ -319,6 +319,7 @@ public class BudgetService {
         var sale = saleService.create(companyId, cashierId, request);
         if (sale.total().compareTo(b.getTotal()) != 0) throw new IllegalArgumentException("El total del pedido cambió.");
         b.setConvertedSale(saleRepository.getReferenceById(sale.id()));
+        b.recordCommission();
         b.setEstado("CONVERTIDO");
         return sale;
     }

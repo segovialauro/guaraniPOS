@@ -28,6 +28,41 @@ class SaleFlowTest extends PostgresTestBase {
     @Autowired JdbcTemplate db;
     @Autowired ProductService products;
     @Autowired BudgetService budgets;
+    @Autowired com.guarani.pos.commission.CommissionService commissions;
+
+    private BudgetResponse order(long seller) {
+        var quote = budgets.create(1L, seller, new BudgetCreateRequest(null, null, null, null,
+                List.of(new BudgetItemRequest(1L, amount(2), null))));
+        return budgets.send(1L, seller, quote.id());
+    }
+
+    @Test
+    void commissionUsesCheckoutRateAndReconcilesReturnsAfterPayment() {
+        db.update("insert into usuario(id,empresa_id,cedula,nombre_completo,password_hash,rol_codigo,estado) values(302,1,'302','Comisiones','test','VENDEDOR','ACTIVO')");
+        var pending = order(302);
+        commissions.configure(1,302,new BigDecimal("5.25"),amount(0));
+        assertThat(commissions.orders(1,302,0)).isEmpty();
+        var sale = collect(pending);
+        commissions.configure(1,302,amount(10),new BigDecimal("5.25"));
+        assertThat(commissions.orders(1,302,0).get(0).amount()).isEqualTo(1050);
+        assertThat(commissions.orders(2,302,0)).isEmpty();
+        assertThatThrownBy(() -> commissions.configure(2,302,amount(3),amount(10))).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> commissions.configure(1,302,amount(101),amount(10))).isInstanceOf(IllegalArgumentException.class);
+        commissions.pay(1,302,1,400,0,"Parcial");
+        assertThatThrownBy(() -> commissions.pay(1,302,1,400,0,"Parcial")).isInstanceOf(IllegalArgumentException.class);
+        commissions.pay(1,302,1,650,400,"Saldo");
+        assertThat(commissions.payments(1,302,0)).hasSize(2);
+        assertThat(commissions.payments(2,302,0)).isEmpty();
+        assertThat(cash.getCurrent(1L,1L).totalSystem()).isEqualByComparingTo("20000");
+        refund(sale.id(),1);
+        var row = commissions.list(1).stream().filter(r -> r.id()==302).findFirst().orElseThrow();
+        assertThat(row.earned() - row.paid()).isEqualTo(-525);
+        assertThatThrownBy(() -> commissions.pay(1,302,1,1,1050,"Extra")).isInstanceOf(IllegalArgumentException.class);
+        var second = collect(order(302));
+        assertThat(commissions.orders(1,302,0)).anyMatch(o -> o.amount()==2000);
+        sales.cancel(1L,1L,second.id(),new SaleCancelRequest("Prueba"));
+        assertThat(commissions.orders(1,302,0)).anyMatch(o -> o.amount()==0 && o.status().equals("ANULADA"));
+    }
 
     private SaleResponse collect(BudgetResponse b) {
         var token = new TestingAuthenticationToken("test", null, "ROLE_ADMIN_EMPRESA");

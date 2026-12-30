@@ -52,6 +52,11 @@ public class User {
     @com.fasterxml.jackson.annotation.JsonIgnore
     public String getQuickPin() { return quickPin; }
     public void setQuickPin(String quickPin) { this.quickPin = quickPin; }
+    @Column(name = "comision_pct", precision = 5, scale = 2, updatable = false, insertable = false)
+    private java.math.BigDecimal commissionRate;
+
+    public java.math.BigDecimal getCommissionRate() { return commissionRate; }
+
     public String getRoleCode() { return roleCode; }
     public void setRoleCode(String roleCode) { this.roleCode = roleCode; }
     public String getStatus() { return status; }

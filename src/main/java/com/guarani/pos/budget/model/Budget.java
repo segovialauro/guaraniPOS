@@ -57,6 +57,15 @@ public class Budget {
     @Column(name = "enviado_en")
     private LocalDateTime sentAt;
 
+    @Column(name = "comision_pct", precision = 5, scale = 2)
+    private BigDecimal commissionRate;
+
+    public void recordCommission() {
+        commissionRate = createdBy != null && "VENDEDOR".equals(createdBy.getRoleCode())
+                && company.getId().equals(createdBy.getCompany().getId())
+                ? createdBy.getCommissionRate() : BigDecimal.ZERO;
+    }
+
     public java.util.UUID getDispatchId() { return dispatchId; }
     public LocalDateTime getSentAt() { return sentAt; }
 
