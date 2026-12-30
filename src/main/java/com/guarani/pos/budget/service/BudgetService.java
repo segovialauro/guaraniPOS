@@ -15,6 +15,8 @@ import com.guarani.pos.budget.dto.BudgetCreateRequest;
 import com.guarani.pos.budget.dto.BudgetDetailResponse;
 import com.guarani.pos.budget.dto.BudgetItemRequest;
 import com.guarani.pos.budget.dto.BudgetResponse;
+import com.guarani.pos.budget.dto.CheckoutPayment;
+import java.util.UUID;
 import com.guarani.pos.budget.model.Budget;
 import com.guarani.pos.budget.model.BudgetDetail;
 import com.guarani.pos.budget.repository.BudgetRepository;
@@ -109,7 +111,7 @@ public class BudgetService {
             }
 
             BigDecimal unitPrice = resolveBudgetUnitPrice(product, item.quantity());
-            BigDecimal grossSubtotal = unitPrice.multiply(item.quantity());
+            BigDecimal grossSubtotal = unitPrice.multiply(item.quantity()).setScale(2, java.math.RoundingMode.HALF_UP);
             BigDecimal lineDiscount = sanitizeDiscountAmount(item.discountAmount(), grossSubtotal);
             BigDecimal subtotal = grossSubtotal.subtract(lineDiscount);
 
@@ -155,6 +157,8 @@ public class BudgetService {
         return new BudgetResponse(
                 budget.getId(),
                 budget.getNumeroPresupuesto(),
+                budget.getCreatedBy() == null ? null : budget.getCreatedBy().getFullName(),
+                budget.getDispatchId(),
                 budget.getFecha(),
                 budget.getVigenciaHasta(),
                 budget.getCustomer() != null ? budget.getCustomer().getId() : null,
@@ -191,6 +195,9 @@ public class BudgetService {
             throw new IllegalArgumentException("Estado no permitido.");
         }
 
+        if ("EN_CAJA".equals(budget.getEstado())) {
+            throw new IllegalArgumentException("Primero retirá el pedido de caja.");
+        }
         if ("CONVERTIDO".equalsIgnoreCase(budget.getEstado())) {
             throw new IllegalArgumentException("El presupuesto ya fue convertido.");
         }
@@ -238,6 +245,82 @@ public class BudgetService {
         budgetRepository.save(budget);
 
         return savedSale.id();
+    }
+
+    @Transactional(readOnly = true)
+    public List<BudgetResponse> pending(Long companyId, Long sellerId) {
+        return budgetRepository.checkoutQueue(companyId, sellerId).stream().map(this::toResponse).toList();
+    }
+
+    private Budget lockedBudget(Long companyId, Long id, Long sellerId) {
+        companyRepository.lockForOperations(companyId);
+        return budgetRepository.findByIdAndCompanyId(id, companyId)
+                .filter(b -> sellerId == null || (b.getCreatedBy() != null && sellerId.equals(b.getCreatedBy().getId())))
+                .orElseThrow(() -> new IllegalArgumentException("Pedido no encontrado."));
+    }
+
+    private void checkDispatch(Budget budget, UUID dispatch) {
+        if (!"EN_CAJA".equals(budget.getEstado()) || !dispatch.equals(budget.getDispatchId())) {
+            throw new IllegalArgumentException("El pedido ya se cobró o fue retirado. Actualizá la lista.");
+        }
+    }
+
+    private void validateOrder(Budget b) {
+        if (b.getVigenciaHasta() != null && b.getVigenciaHasta().isBefore(LocalDate.now())) {
+            throw new IllegalArgumentException("El presupuesto venció. Prepará uno nuevo.");
+        }
+        if (b.getCustomer() != null && !b.getCustomer().isActivo()) {
+            throw new IllegalArgumentException("El cliente está inactivo.");
+        }
+        var ids = new java.util.HashSet<Long>();
+        for (BudgetDetail d : b.getDetails()) {
+            Product p = d.getProduct();
+            if (!ids.add(p.getId())) throw new IllegalArgumentException("Agrupá cada producto en una sola línea.");
+            if (!p.isActivo() || p.getStockActual().compareTo(d.getCantidad()) < 0) {
+                throw new IllegalArgumentException("Producto inactivo o stock insuficiente: " + p.getNombre());
+            }
+            if (resolveBudgetUnitPrice(p, d.getCantidad()).compareTo(d.getPrecioUnitario()) != 0) {
+                throw new IllegalArgumentException("Cambió el precio de " + p.getNombre() + ". Prepará otro presupuesto.");
+            }
+        }
+    }
+
+    @Transactional
+    public BudgetResponse send(Long companyId, Long sellerId, Long id) {
+        Budget b = lockedBudget(companyId, id, sellerId);
+        if (!"PENDIENTE".equals(b.getEstado())) throw new IllegalArgumentException("El presupuesto ya no está pendiente.");
+        validateOrder(b);
+        b.sendToCheckout();
+        return toResponse(b);
+    }
+
+    @Transactional
+    public BudgetResponse withdraw(Long companyId, Long sellerId, Long id, UUID dispatch) {
+        Budget b = lockedBudget(companyId, id, sellerId);
+        checkDispatch(b, dispatch);
+        b.withdraw();
+        return toResponse(b);
+    }
+
+    @Transactional
+    public SaleResponse collect(Long companyId, Long cashierId, Long id, UUID dispatch, CheckoutPayment payment) {
+        Budget b = lockedBudget(companyId, id, null);
+        checkDispatch(b, dispatch);
+        validateOrder(b);
+        if (payment.payments().stream().anyMatch(p -> p.amount() == null)) {
+            throw new IllegalArgumentException("Falta el importe del cobro.");
+        }
+        // Only payment details come from the POS. The order remains authoritative.
+        var request = new SaleCreateRequest(b.getCustomer() == null ? null : b.getCustomer().getId(),
+                payment.payments().get(0).method(), payment.amountReceived(), b.getGlobalDiscountAmount(),
+                "Pedido " + b.getNumeroPresupuesto(), payment.payments(),
+                b.getDetails().stream().map(d -> new SaleItemRequest(d.getProduct().getId(),
+                        d.getCantidad(), d.getDiscountAmount())).toList());
+        var sale = saleService.create(companyId, cashierId, request);
+        if (sale.total().compareTo(b.getTotal()) != 0) throw new IllegalArgumentException("El total del pedido cambió.");
+        b.setConvertedSale(saleRepository.getReferenceById(sale.id()));
+        b.setEstado("CONVERTIDO");
+        return sale;
     }
 
     private BigDecimal resolveBudgetUnitPrice(Product product, BigDecimal quantity) {

@@ -11,6 +11,7 @@ public record SaleTicketResponse(
         String companyRuc,
         String customerName,
         String cashierName,
+        String sellerName,
         LocalDateTime date,
         String paymentMethod,
         String fiscalDocumentType,

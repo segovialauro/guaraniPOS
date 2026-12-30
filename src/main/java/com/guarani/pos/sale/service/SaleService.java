@@ -838,6 +838,7 @@ public class SaleService {
                 companyRuc,
                 customerName,
                 cashierName,
+                saleRepository.orderSeller(companyId, saleId).orElse(cashierName),
                 sale.getFecha(),
                 sale.getMetodoPago(),
                 sale.getFiscalDocumentType(),
@@ -906,6 +907,9 @@ public class SaleService {
 
             document.add(new Paragraph("Fecha: " + formatDateTime(ticket.date()), normalFont));
             document.add(new Paragraph("Cajero: " + safe(ticket.cashierName()), normalFont));
+            if (!ticket.cashierName().equals(ticket.sellerName())) {
+                document.add(new Paragraph("Vendedor: " + safe(ticket.sellerName()), normalFont));
+            }
             document.add(new Paragraph("Cliente: " + safe(ticket.customerName()), normalFont));
             document.add(new Paragraph("Pago: " + safe(ticket.paymentMethod()), normalFont));
             document.add(new Paragraph("Estado: " + safe(ticket.status()), normalFont));

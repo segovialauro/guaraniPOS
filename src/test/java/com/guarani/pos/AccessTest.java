@@ -94,6 +94,13 @@ class AccessTest extends PostgresTestBase {
                 .content(quote)).andExpect(status().isOk());
         http.perform(get("/api/presupuestos").header("Authorization", token))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(1));
+        Long budgetId = db.queryForObject("select id from presupuesto where empresa_id=?", Long.class, id);
+        http.perform(post("/api/presupuestos/" + budgetId + "/enviar").header("Authorization", token))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("EN_CAJA"));
+        http.perform(get("/api/presupuestos/caja").header("Authorization", token))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(1));
+        http.perform(post("/api/presupuestos/" + budgetId + "/cobrar/" + UUID.randomUUID())
+                .header("Authorization", token)).andExpect(status().isForbidden());
         users.changeStatus(id, seller.id(), false);
         http.perform(get("/api/productos/catalogo").header("Authorization", token)).andExpect(status().isUnauthorized());
         users.create(id, new UserAdminRequest("302", "Segundo", "Password42", "0186", "VENDEDOR", true));

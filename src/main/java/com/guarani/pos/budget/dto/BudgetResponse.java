@@ -8,6 +8,8 @@ import java.util.List;
 public record BudgetResponse(
         Long id,
         String budgetNumber,
+        String sellerName,
+        java.util.UUID dispatchId,
         LocalDateTime date,
         LocalDate validUntil,
         Long customerId,

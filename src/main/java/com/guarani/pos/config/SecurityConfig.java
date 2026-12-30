@@ -48,6 +48,9 @@ public class SecurityConfig {
                         .requestMatchers("/api/config/billing", "/api/config/mi-empresa", "/api/dashboard/setup",
                                 "/api/productos/importar-excel/**", "/api/productos/plantilla-excel",
                                 "/api/usuarios", "/api/usuarios/**").hasAnyRole("ADMIN_EMPRESA", "SUPER_ADMIN")
+                        .requestMatchers(HttpMethod.POST, "/api/presupuestos/*/enviar").hasRole("VENDEDOR")
+                        .requestMatchers(HttpMethod.POST, "/api/presupuestos/*/retirar/*").authenticated()
+                        .requestMatchers(HttpMethod.GET, "/api/presupuestos/caja").authenticated()
                         .requestMatchers(HttpMethod.GET, "/api/auth/me/permissions", "/api/productos/catalogo",
                                 "/api/clientes", "/api/presupuestos", "/api/common/parameters").authenticated()
                         .requestMatchers(HttpMethod.POST, "/api/auth/change-temporary-password",

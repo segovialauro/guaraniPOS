@@ -4,6 +4,8 @@ import com.guarani.pos.cash.dto.*;
 import com.guarani.pos.cash.model.CashMovementType;
 import com.guarani.pos.cash.service.CashSessionService;
 import com.guarani.pos.sale.dto.*;
+import com.guarani.pos.budget.dto.*;
+import com.guarani.pos.budget.service.BudgetService;
 import com.guarani.pos.product.dto.ProductRequest;
 import com.guarani.pos.product.service.ProductService;
 import com.guarani.pos.sale.service.SaleService;
@@ -25,6 +27,61 @@ class SaleFlowTest extends PostgresTestBase {
     @Autowired SaleService sales;
     @Autowired JdbcTemplate db;
     @Autowired ProductService products;
+    @Autowired BudgetService budgets;
+
+    private SaleResponse collect(BudgetResponse b) {
+        var token = new TestingAuthenticationToken("test", null, "ROLE_ADMIN_EMPRESA");
+        token.setDetails(new JwtUserDetails(1L, 1L, "principal", "shared", "SHARED", "test", "ADMIN_EMPRESA"));
+        SecurityContextHolder.getContext().setAuthentication(token);
+        try {
+            return budgets.collect(1L, 1L, b.id(), b.dispatchId(), new CheckoutPayment(amount(6000), List.of(
+                    new SalePaymentRequest("EFECTIVO", amount(5000), null),
+                    new SalePaymentRequest("TARJETA_DEBITO", amount(15000), null))));
+        } finally {
+            SecurityContextHolder.clearContext();
+        }
+    }
+
+    @Test
+    void checkoutIsAtomicAndOnlyOneCashierCanCollect() throws Exception {
+        db.update("insert into usuario(id,empresa_id,cedula,nombre_completo,password_hash,rol_codigo,estado) values(301,1,'301','Seller','test','VENDEDOR','ACTIVO')");
+        var quote = budgets.create(1L, 301L, new BudgetCreateRequest(null, null, null, null,
+                List.of(new BudgetItemRequest(1L, amount(2), null))));
+        assertThatThrownBy(() -> budgets.send(1L, 1L, quote.id())).hasMessageContaining("no encontrado");
+        var first = budgets.send(1L, 301L, quote.id());
+        assertThat(budgets.pending(1L, null)).hasSize(1);
+        assertThat(budgets.pending(1L, 1L)).isEmpty();
+        assertThat(budgets.pending(2L, null)).isEmpty();
+        assertThatThrownBy(() -> budgets.convertToSale(1L, 1L, first.id())).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> budgets.changeStatus(1L, first.id(), "PENDIENTE")).hasMessageContaining("retir");
+        budgets.withdraw(1L, 301L, first.id(), first.dispatchId());
+        var sent = budgets.send(1L, 301L, quote.id());
+        assertThatThrownBy(() -> collect(first)).hasMessageContaining("retirado");
+        db.update("update producto set precio_venta=9000 where id=1");
+        assertThatThrownBy(() -> collect(sent)).hasMessageContaining("precio");
+        db.update("update producto set precio_venta=10000 where id=1");
+        stock(10);
+        assertThat(cash.getCurrent(1L,1L).totalSystem()).isZero();
+        var pool = Executors.newFixedThreadPool(2);
+        try {
+            Callable<Boolean> charge = () -> {
+                try { collect(sent); return true; }
+                catch (IllegalArgumentException ex) {
+                    assertThat(ex).hasMessageContaining("ya se cobró");
+                    return false;
+                }
+            };
+            var results = pool.invokeAll(List.of(charge, charge));
+            assertThat(List.of(results.get(0).get(), results.get(1).get())).containsExactlyInAnyOrder(true, false);
+        } finally { pool.shutdownNow(); }
+        stock(8);
+        assertThat(cash.getCurrent(1L,1L).totalSystem()).isEqualByComparingTo("20000");
+        assertThat(budgets.pending(1L, null)).isEmpty();
+        var ticket = sales.getTicket(1L, 1L, budgets.findRecent(1L, 301L).get(0).saleId());
+        assertThat(ticket.sellerName()).isEqualTo("Seller");
+        assertThat(ticket.cashierName()).isNotEqualTo(ticket.sellerName());
+        assertThat(db.queryForObject("select count(*) from presupuesto p join venta v on p.venta_id=v.id where p.creado_por_usuario_id=301 and v.creado_por_usuario_id=1", Integer.class)).isOne();
+    }
 
     static BigDecimal amount(long n) { return BigDecimal.valueOf(n); }
 

@@ -14,6 +14,12 @@ import com.guarani.pos.sale.dto.SalesOperationalCashierSummaryResponse;
 
 public interface SaleRepository extends JpaRepository<Sale, Long> {
 
+    @Query("""
+            select b.createdBy.fullName from Budget b
+            where b.company.id = :companyId and b.convertedSale.id = :saleId and b.dispatchId is not null
+            """)
+    Optional<String> orderSeller(Long companyId, Long saleId);
+
 	List<Sale> findTop20ByCompanyIdOrderByFechaDesc(Long companyId);
 
 	@Query("""

@@ -52,6 +52,26 @@ public class Budget {
     @Column(nullable = false, length = 20)
     private String estado;
 
+    @Column(name = "envio_caja")
+    private java.util.UUID dispatchId;
+    @Column(name = "enviado_en")
+    private LocalDateTime sentAt;
+
+    public java.util.UUID getDispatchId() { return dispatchId; }
+    public LocalDateTime getSentAt() { return sentAt; }
+
+    public void sendToCheckout() {
+        estado = "EN_CAJA";
+        dispatchId = java.util.UUID.randomUUID();
+        sentAt = LocalDateTime.now();
+    }
+
+    public void withdraw() {
+        estado = "PENDIENTE";
+        dispatchId = null;
+        sentAt = null;
+    }
+
     @Column(length = 500)
     private String observacion;
 

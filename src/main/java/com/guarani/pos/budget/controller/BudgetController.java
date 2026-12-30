@@ -8,6 +8,9 @@ import jakarta.validation.Valid;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
+import java.util.UUID;
+import com.guarani.pos.budget.dto.CheckoutPayment;
+import com.guarani.pos.sale.dto.SaleResponse;
 
 @RestController
 @RequestMapping("/api/presupuestos")
@@ -17,6 +20,28 @@ public class BudgetController {
 
     public BudgetController(BudgetService budgetService) {
         this.budgetService = budgetService;
+    }
+
+    @GetMapping("/caja")
+    public List<BudgetResponse> queue() {
+        Long seller = "VENDEDOR".equals(SecurityUtils.getCurrentRole()) ? SecurityUtils.getCurrentUserId() : null;
+        return budgetService.pending(SecurityUtils.getCurrentCompanyId(), seller);
+    }
+
+    @PostMapping("/{id}/enviar")
+    public BudgetResponse send(@PathVariable Long id) {
+        return budgetService.send(SecurityUtils.getCurrentCompanyId(), SecurityUtils.getCurrentUserId(), id);
+    }
+
+    @PostMapping("/{id}/retirar/{dispatch}")
+    public BudgetResponse withdraw(@PathVariable Long id, @PathVariable UUID dispatch) {
+        Long seller = "VENDEDOR".equals(SecurityUtils.getCurrentRole()) ? SecurityUtils.getCurrentUserId() : null;
+        return budgetService.withdraw(SecurityUtils.getCurrentCompanyId(), seller, id, dispatch);
+    }
+
+    @PostMapping("/{id}/cobrar/{dispatch}")
+    public SaleResponse collect(@PathVariable Long id, @PathVariable UUID dispatch, @Valid @RequestBody CheckoutPayment payment) {
+        return budgetService.collect(SecurityUtils.getCurrentCompanyId(), SecurityUtils.getCurrentUserId(), id, dispatch, payment);
     }
 
     @GetMapping
