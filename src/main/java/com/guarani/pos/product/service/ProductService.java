@@ -17,17 +17,36 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.math.BigDecimal;
 import java.util.List;
+import java.util.ArrayList;
+import java.util.Locale;
+import java.util.Set;
+import java.util.TreeSet;
+import jakarta.validation.Validator;
+import org.springframework.jdbc.core.JdbcTemplate;
+import com.guarani.pos.product.dto.ProductImportResponse.Item;
 
 @Service
 public class ProductService {
+    private static final String[] COLUMNS = {"codigo", "nombre", "descripcion", "categoria", "precioCosto",
+            "precioVenta", "precioVentaMayorista", "cantidadMayoristaMinima", "stockActual", "stockMinimo",
+            "unidadMedida", "vatType", "codigoBarras", "activo"};
+    private final Validator validator;
+    private final JdbcTemplate db;
 
     private final ProductRepository productRepository;
     private final CompanyRepository companyRepository;
 
     public ProductService(ProductRepository productRepository,
-                          CompanyRepository companyRepository) {
+                          CompanyRepository companyRepository, Validator validator, JdbcTemplate db) {
+        this.db = db;
+        this.validator = validator;
         this.productRepository = productRepository;
         this.companyRepository = companyRepository;
+    }
+
+    @Transactional(readOnly = true)
+    public List<com.guarani.pos.product.dto.CatalogProduct> catalog(Long companyId, String q) {
+        return productRepository.catalog(companyId, q.strip());
     }
 
     @Transactional(readOnly = true)
@@ -118,22 +137,7 @@ public class ProductService {
             Sheet sheet = workbook.createSheet("Productos");
 
             Row header = sheet.createRow(0);
-            String[] columns = {
-                    "codigo",
-                    "nombre",
-                    "descripcion",
-                    "categoria",
-                    "precioCosto",
-                    "precioVenta",
-                    "precioVentaMayorista",
-                    "cantidadMayoristaMinima",
-                    "stockActual",
-                    "stockMinimo",
-                    "unidadMedida",
-                    "vatType",
-                    "codigoBarras",
-                    "activo"
-            };
+            String[] columns = COLUMNS;
 
             CellStyle headerStyle = workbook.createCellStyle();
             Font headerFont = workbook.createFont();
@@ -144,10 +148,21 @@ public class ProductService {
                 Cell cell = header.createCell(i);
                 cell.setCellValue(columns[i]);
                 cell.setCellStyle(headerStyle);
-                sheet.autoSizeColumn(i);
+                sheet.setColumnWidth(i, Math.max(18, columns[i].length() + 4) * 256);
             }
 
-            Row sample = sheet.createRow(1);
+            sheet.createFreezePane(0, 1);
+            CellStyle text = workbook.createCellStyle();
+            text.setDataFormat(workbook.createDataFormat().getFormat("@"));
+            sheet.setDefaultColumnStyle(0, text);
+            sheet.setDefaultColumnStyle(12, text);
+            Sheet example = workbook.createSheet("Ejemplo - no se importa");
+            Row titles = example.createRow(0);
+            for (int i = 0; i < columns.length; i++) {
+                titles.createCell(i).setCellValue(columns[i]);
+                example.setColumnWidth(i, sheet.getColumnWidth(i));
+            }
+            Row sample = example.createRow(1);
             sample.createCell(0).setCellValue("PEL-001");
             sample.createCell(1).setCellValue("Pelota clasica");
             sample.createCell(2).setCellValue("Producto de ejemplo");
@@ -171,100 +186,112 @@ public class ProductService {
     }
 
     @Transactional
-    public ProductImportResponse importFromExcel(Long companyId, MultipartFile file) {
-        companyRepository.lockForOperations(companyId);
-        if (file == null || file.isEmpty()) {
-            throw new IllegalArgumentException("Debes seleccionar un archivo Excel.");
+    public ProductImportResponse importFromExcel(Long companyId, MultipartFile file, boolean confirm) {
+        if (file == null || file.isEmpty() || file.getSize() > 1024 * 1024) {
+            throw new IllegalArgumentException("Seleccioná un Excel de hasta 1 MB.");
         }
-
-        Company company = companyRepository.findById(companyId)
-                .orElseThrow(() -> new IllegalArgumentException("Empresa no encontrada."));
-
-        int imported = 0;
-        int skipped = 0;
-
-        try (Workbook workbook = WorkbookFactory.create(file.getInputStream())) {
-            Sheet sheet = workbook.getNumberOfSheets() > 0
-                    ? workbook.getSheetAt(0)
-                    : null;
-
-            if (sheet == null || sheet.getPhysicalNumberOfRows() <= 1) {
-                throw new IllegalArgumentException("El archivo Excel no tiene filas para importar.");
+        List<Item> rows = readWorkbook(file);
+        // Recheck the catalog under the same lock used by manual product creation.
+        if (confirm && companyRepository.lockForOperations(companyId) == null) {
+            throw new IllegalArgumentException("Empresa no encontrada.");
+        }
+        Set<String> codes = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+        Set<String> barcodes = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+        for (var key : productRepository.findAllByCompanyId(companyId)) {
+            codes.add(key.getCodigo().strip());
+            if (key.getCodigoBarras() != null) barcodes.add(key.getCodigoBarras().strip());
+        }
+        rows.replaceAll(item -> {
+            if (item.error() != null) return item;
+            var p = item.product();
+            if (!codes.add(p.codigo())) return new Item(item.line(), p, "Código repetido en el archivo o catálogo.");
+            if (p.codigoBarras() != null && !barcodes.add(p.codigoBarras())) {
+                return new Item(item.line(), p, "Código de barras repetido en el archivo o catálogo.");
             }
+            return item;
+        });
+        if (rows.stream().anyMatch(row -> row.error() != null)) {
+            return new ProductImportResponse(0, rows, "Corregí las filas marcadas y volvé a subir el archivo.");
+        }
+        if (!confirm) return new ProductImportResponse(0, rows, "Revisá los datos antes de confirmar.");
 
-            DataFormatter formatter = new DataFormatter();
+        // Allocate the ID and build the same QR as manual creation without a second round trip.
+        db.batchUpdate("""
+                insert into producto (id, empresa_id, codigo, nombre, descripcion, categoria, precio_costo,
+                    precio_venta, precio_venta_mayorista, cantidad_mayorista_minima, stock_actual,
+                    stock_minimo, unidad_medida, vat_type, codigo_barras, activo, qr_contenido)
+                select id, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                    'http://localhost:4200/productos/' || id || '/qr-view'
+                from (select nextval(pg_get_serial_sequence('producto','id')) as id) ids
+                """, rows, 100, (ps, item) -> {
+            var p = item.product();
+            ps.setLong(1, companyId);
+            ps.setString(2, p.codigo());
+            ps.setString(3, p.nombre());
+            ps.setString(4, p.descripcion());
+            ps.setString(5, p.categoria());
+            ps.setBigDecimal(6, p.precioCosto());
+            ps.setBigDecimal(7, p.precioVenta());
+            ps.setBigDecimal(8, p.precioVentaMayorista());
+            ps.setBigDecimal(9, p.cantidadMayoristaMinima());
+            ps.setBigDecimal(10, p.stockActual());
+            ps.setBigDecimal(11, p.stockMinimo());
+            ps.setString(12, p.unidadMedida());
+            ps.setString(13, p.vatType());
+            ps.setString(14, p.codigoBarras());
+            ps.setBoolean(15, p.activo());
+        });
+        return new ProductImportResponse(rows.size(), List.of(), "Productos importados: " + rows.size() + ".");
+    }
 
-            for (int rowIndex = 1; rowIndex <= sheet.getLastRowNum(); rowIndex++) {
-                Row row = sheet.getRow(rowIndex);
-                if (row == null || isRowEmpty(row, formatter)) {
-                    continue;
-                }
-
-                String codigo = readCell(row, 0, formatter);
-                if (codigo == null || codigo.isBlank()) {
-                    skipped++;
-                    continue;
-                }
-
-                if (productRepository.existsByCompanyIdAndCodigoIgnoreCase(companyId, codigo.trim())) {
-                    skipped++;
-                    continue;
-                }
-
-                String codigoBarras = trimToNull(readCell(row, 12, formatter));
-                if (codigoBarras != null
-                        && productRepository.existsByCompanyIdAndCodigoBarrasIgnoreCase(companyId, codigoBarras)) {
-                    skipped++;
-                    continue;
-                }
-
-                Product product = new Product();
-                product.setCompany(company);
-                product.setCodigo(codigo.trim());
-                product.setNombre(readCell(row, 1, formatter));
-                product.setDescripcion(trimToNull(readCell(row, 2, formatter)));
-                product.setCategoria(trimToNull(readCell(row, 3, formatter)));
-                product.setPrecioCosto(readDecimal(row, 4, formatter, true));
-                product.setPrecioVenta(readDecimal(row, 5, formatter, true));
-                product.setPrecioVentaMayorista(readDecimal(row, 6, formatter, false));
-                product.setCantidadMayoristaMinima(readDecimal(row, 7, formatter, false));
-                product.setStockActual(readDecimal(row, 8, formatter, true));
-                product.setStockMinimo(readDecimal(row, 9, formatter, true));
-                product.setUnidadMedida(defaultIfBlank(readCell(row, 10, formatter), "UNIDAD"));
-                product.setVatType(normalizeVatType(defaultIfBlank(readCell(row, 11, formatter), "IVA_10")));
-                product.setCodigoBarras(codigoBarras);
-                product.setActivo(readBoolean(row, 13, formatter));
-
-                validateWholesalePricing(new ProductRequest(
-                        product.getCodigo(),
-                        product.getNombre(),
-                        product.getDescripcion(),
-                        product.getCategoria(),
-                        product.getPrecioCosto(),
-                        product.getPrecioVenta(),
-                        product.getPrecioVentaMayorista(),
-                        product.getCantidadMayoristaMinima(),
-                        product.getStockActual(),
-                        product.getStockMinimo(),
-                        product.getUnidadMedida(),
-                        product.getVatType(),
-                        product.getCodigoBarras(),
-                        product.isActivo()
-                ));
-
-                product = productRepository.save(product);
-                product.setQrContenido("http://localhost:4200/productos/" + product.getId() + "/qr-view");
-                productRepository.save(product);
-                imported++;
+    private List<Item> readWorkbook(MultipartFile file) {
+        try (var input = file.getInputStream(); Workbook workbook = WorkbookFactory.create(input)) {
+            Sheet sheet = workbook.getSheet("Productos");
+            if (sheet == null || sheet.getRow(0) == null) {
+                throw new IllegalArgumentException("Usá la hoja Productos de la plantilla.");
             }
-
-            return new ProductImportResponse(
-                    imported,
-                    skipped,
-                    "Importacion finalizada. Productos importados: " + imported + ". Omitidos: " + skipped + "."
-            );
-        } catch (IOException e) {
-            throw new IllegalStateException("No se pudo leer el archivo Excel.", e);
+            DataFormatter formatter = new DataFormatter(Locale.ROOT);
+            for (int i = 0; i < COLUMNS.length; i++) {
+                if (!COLUMNS[i].equalsIgnoreCase(readCell(sheet.getRow(0), i, formatter))) {
+                    throw new IllegalArgumentException("Columna " + (i + 1) + ": se esperaba " + COLUMNS[i] + ".");
+                }
+            }
+            List<Item> rows = new ArrayList<>();
+            for (Row row : sheet) {
+                if (row.getRowNum() == 0 || isRowEmpty(row, formatter)) continue;
+                if (rows.size() >= 500) throw new IllegalArgumentException("Importá hasta 500 productos por archivo.");
+                ProductRequest p = null;
+                try {
+                    for (Cell cell : row) {
+                        if (cell.getCellType() == CellType.FORMULA || cell.getCellType() == CellType.ERROR) {
+                            throw new IllegalArgumentException("Usá valores, sin fórmulas ni errores de Excel.");
+                        }
+                    }
+                    p = new ProductRequest(readCell(row, 0, formatter), readCell(row, 1, formatter),
+                            trimToNull(readCell(row, 2, formatter)), trimToNull(readCell(row, 3, formatter)),
+                            readDecimal(row, 4, formatter, true), readDecimal(row, 5, formatter, true),
+                            readDecimal(row, 6, formatter, false), readDecimal(row, 7, formatter, false),
+                            readDecimal(row, 8, formatter, true), readDecimal(row, 9, formatter, true),
+                            defaultIfBlank(readCell(row, 10, formatter), "UNIDAD"),
+                            normalizeVatType(defaultIfBlank(readCell(row, 11, formatter), "IVA_10")),
+                            trimToNull(readCell(row, 12, formatter)), readBoolean(row, 13, formatter));
+                    var errors = validator.validate(p);
+                    if (!errors.isEmpty()) {
+                        throw new IllegalArgumentException("Revisá: " + String.join(", ", errors.stream()
+                                .map(e -> e.getPropertyPath().toString()).sorted().toList()) + ".");
+                    }
+                    validateWholesalePricing(p);
+                    rows.add(new Item(row.getRowNum() + 1, p, null));
+                } catch (IllegalArgumentException ex) {
+                    rows.add(new Item(row.getRowNum() + 1, p, ex.getMessage()));
+                }
+            }
+            if (rows.isEmpty()) throw new IllegalArgumentException("La hoja Productos está vacía.");
+            return rows;
+        } catch (IllegalArgumentException ex) {
+            throw ex;
+        } catch (IOException | RuntimeException ex) {
+            throw new IllegalArgumentException("No se pudo abrir el archivo. Usá una plantilla Excel sin contraseña.", ex);
         }
     }
 
@@ -322,31 +349,38 @@ public class ProductService {
 
     private String readCell(Row row, int index, DataFormatter formatter) {
         Cell cell = row.getCell(index);
-        return cell == null ? "" : formatter.formatCellValue(cell).trim();
+        if (cell == null) return "";
+        if ((index == 0 || index == 12) && cell.getCellType() == CellType.NUMERIC
+                && "General".equalsIgnoreCase(cell.getCellStyle().getDataFormatString())) {
+            return BigDecimal.valueOf(cell.getNumericCellValue()).stripTrailingZeros().toPlainString();
+        }
+        return formatter.formatCellValue(cell).trim();
     }
 
     private BigDecimal readDecimal(Row row, int index, DataFormatter formatter, boolean required) {
+        Cell cell = row.getCell(index);
         String raw = readCell(row, index, formatter);
-        if (raw == null || raw.isBlank()) {
-            if (required) {
-                throw new IllegalArgumentException("Falta un valor numerico obligatorio en la plantilla.");
-            }
-            return null;
+        if (raw.isBlank() && !required) return null;
+        BigDecimal value = null;
+        if (cell != null && cell.getCellType() == CellType.NUMERIC && !DateUtil.isCellDateFormatted(cell)) {
+            value = BigDecimal.valueOf(cell.getNumericCellValue());
+        } else if (raw.matches("[0-9]+([.,][0-9]{1,2})?")) {
+            value = new BigDecimal(raw.replace(',', '.'));
+        } else if (raw.matches("[0-9]{1,3}([.][0-9]{3})+(,[0-9]{1,2})?")) {
+            value = new BigDecimal(raw.replace(".", "").replace(',', '.'));
         }
-
-        try {
-            return new java.math.BigDecimal(raw.replace(".", "").replace(",", "."));
-        } catch (NumberFormatException ex) {
-            throw new IllegalArgumentException("Valor numerico invalido en la plantilla: " + raw);
+        if (value == null || value.stripTrailingZeros().scale() > 2 || value.abs().compareTo(BigDecimal.TEN.pow(13)) >= 0) {
+            throw new IllegalArgumentException("Revisá " + COLUMNS[index] + ": número de hasta 13 enteros y 2 decimales.");
         }
+        return value;
     }
 
     private boolean readBoolean(Row row, int index, DataFormatter formatter) {
-        String raw = readCell(row, index, formatter);
-        if (raw == null || raw.isBlank()) {
-            return true;
-        }
-        return "true".equalsIgnoreCase(raw) || "1".equals(raw) || "si".equalsIgnoreCase(raw);
+        return switch (readCell(row, index, formatter).toLowerCase(Locale.ROOT)) {
+            case "", "true", "1", "si", "sí", "verdadero" -> true;
+            case "false", "0", "no", "falso" -> false;
+            default -> throw new IllegalArgumentException("En activo indicá sí o no.");
+        };
     }
 
     private boolean isRowEmpty(Row row, DataFormatter formatter) {

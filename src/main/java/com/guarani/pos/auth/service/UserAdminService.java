@@ -17,6 +17,7 @@ import com.guarani.pos.company.repository.CompanyRepository;
 
 @Service
 public class UserAdminService {
+    static final java.util.Set<String> EMPLOYEE_ROLES = java.util.Set.of("CAJERO", "SUPERVISOR", "VENDEDOR");
 
     private final UserRepository userRepository;
     private final CompanyRepository companyRepository;
@@ -75,7 +76,7 @@ public class UserAdminService {
         User user = userRepository.findByIdAndCompanyId(userId, companyId)
                 .orElseThrow(() -> new IllegalArgumentException("Usuario no encontrado."));
 
-        if (!"CAJERO".equals(user.getRoleCode()) && !"SUPERVISOR".equals(user.getRoleCode())) {
+        if (!EMPLOYEE_ROLES.contains(user.getRoleCode())) {
             throw new IllegalArgumentException("No se puede cambiar el estado del administrador desde Usuarios.");
         }
         if (active && !"ACTIVO".equals(user.getStatus())) checkCapacity(companyId);
@@ -113,10 +114,10 @@ public class UserAdminService {
 
     private String normalizeRole(String roleCode) {
         String normalized = normalizeRequired(roleCode, "El rol es obligatorio.").toUpperCase(Locale.ROOT);
-        return switch (normalized) {
-            case "CAJERO", "SUPERVISOR" -> normalized;
-            default -> throw new IllegalArgumentException("Solo se permite crear usuarios CAJERO o SUPERVISOR.");
-        };
+        if (!EMPLOYEE_ROLES.contains(normalized)) {
+            throw new IllegalArgumentException("Elegí Cajero, Supervisor o Vendedor.");
+        }
+        return normalized;
     }
 
     private String normalizeQuickPin(String quickPin) {

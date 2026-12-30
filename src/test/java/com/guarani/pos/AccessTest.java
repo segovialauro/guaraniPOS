@@ -5,6 +5,11 @@ import com.guarani.pos.auth.service.*;
 import com.guarani.pos.company.dto.*;
 import com.guarani.pos.company.service.ClientOnboardingService;
 import com.guarani.pos.company.service.SubscriptionPayments;
+import com.guarani.pos.product.service.ProductService;
+import org.springframework.mock.web.MockMultipartFile;
+import org.apache.poi.xssf.usermodel.XSSFWorkbook;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import com.guarani.pos.shared.exception.ForbiddenOperationException;
 import java.time.LocalDate;
 import java.time.YearMonth;
@@ -27,6 +32,109 @@ class AccessTest extends PostgresTestBase {
     @Autowired ClientOnboardingService companies;
     @Autowired MockMvc http;
     @Autowired SubscriptionPayments payments;
+    @Autowired ProductService products;
+
+    private MockMultipartFile excel(String... codes) throws Exception {
+        try (var book = new XSSFWorkbook(new ByteArrayInputStream(products.exportExcelTemplate()));
+             var out = new ByteArrayOutputStream()) {
+            var sheet = book.getSheetAt(0);
+            assertThat(sheet.getPhysicalNumberOfRows()).isOne();
+            int line = 1;
+            for (String code : codes) {
+                var row = sheet.createRow(line++);
+                row.createCell(0).setCellValue(code);
+                row.createCell(1).setCellValue("Cuaderno");
+                row.createCell(4).setCellValue(1200.50);
+                row.createCell(5).setCellValue("3.500");
+                row.createCell(8).setCellValue(5.25);
+                row.createCell(9).setCellValue(0);
+                row.createCell(12).setCellValue("000" + code);
+            }
+            book.write(out);
+            return new MockMultipartFile("file", "productos.xlsx", "application/octet-stream", out.toByteArray());
+        }
+    }
+
+    @Test
+    void sellerCanQuoteButCannotChargeOrSeeCosts() throws Exception {
+        long id = company("seller");
+        long other = company("sellerother");
+        var seller = users.create(id, new UserAdminRequest("301", "Vendedor", "Password42", "0185", "VENDEDOR", true));
+        var login = auth.login(new LoginRequest("seller", "301", "Password42"), "local");
+        assertThat(login.role()).isEqualTo("VENDEDOR");
+        String token = "Bearer " + auth.quickPin(new QuickPinRequest("seller", "0185"), "local").token();
+        assertThatThrownBy(() -> auth.quickPin(new QuickPinRequest("sellerother", "0185"), "local"))
+                .isInstanceOf(RuntimeException.class);
+        products.importFromExcel(id, excel("001"), true);
+        products.importFromExcel(other, excel("002"), true);
+        http.perform(get("/api/auth/me/permissions").header("Authorization", "Bearer " + login.token()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.permissions", org.hamcrest.Matchers.containsInAnyOrder(
+                        "CATALOGO_VER","CLIENTE_VER","CLIENTE_CREAR","PRESUPUESTO_CREAR","PRESUPUESTO_VER_PROPIOS")));
+        http.perform(get("/api/productos/catalogo").header("Authorization", token))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(1))
+                .andExpect(jsonPath("$[0].precioCosto").doesNotHaveJsonPath())
+                .andExpect(jsonPath("$[0].stockActual").value(5.25));
+        for (var url : new String[]{"/api/productos", "/api/productos/1", "/api/dashboard/summary",
+                "/api/admin/clientes", "/api/usuarios", "/api/ventas", "/api/caja", "/api/config/billing",
+                "/api/common/parameters?groupCode=SECURITY_ACCESS"}) {
+            http.perform(get(url).header("Authorization", token)).andExpect(status().isForbidden());
+        }
+        for (var url : new String[]{"/api/ventas", "/api/productos", "/api/presupuestos/1/convertir"}) {
+            http.perform(post(url).header("Authorization", token)).andExpect(status().isForbidden());
+        }
+        http.perform(post("/api/clientes").header("Authorization", token).contentType("application/json")
+                .content("{\"nombre\":\"Prueba\",\"documento\":\"123123\",\"activo\":true}"))
+                .andExpect(status().isOk());
+        String quote = """
+                {"items":[{"productId":%d,"quantity":1,"discountAmount":0}]}
+                """.formatted(products.findAll(id,"").get(0).id());
+        http.perform(post("/api/presupuestos").header("Authorization", token).contentType("application/json")
+                .content(quote.replace("Amount\":0","Amount\":5"))).andExpect(status().isForbidden());
+        http.perform(post("/api/presupuestos").header("Authorization", token).contentType("application/json")
+                .content(quote)).andExpect(status().isOk());
+        http.perform(get("/api/presupuestos").header("Authorization", token))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(1));
+        users.changeStatus(id, seller.id(), false);
+        http.perform(get("/api/productos/catalogo").header("Authorization", token)).andExpect(status().isUnauthorized());
+        users.create(id, new UserAdminRequest("302", "Segundo", "Password42", "0186", "VENDEDOR", true));
+        String second = "Bearer " + auth.quickPin(new QuickPinRequest("seller", "0186"), "local").token();
+        http.perform(get("/api/presupuestos").header("Authorization", second))
+                .andExpect(status().isOk()).andExpect(content().json("[]"));
+    }
+
+    @Test
+    void importsFiveHundredProductsInBatches() throws Exception {
+        long id = company("bulk");
+        String[] codes = java.util.stream.IntStream.range(0, 500).mapToObj(Integer::toString).toArray(String[]::new);
+        assertThat(products.importFromExcel(id, excel(codes), true).importedCount()).isEqualTo(500);
+        assertThat(products.findAll(id, "")).hasSize(500);
+        var product = products.findByBarcode(id, "000499");
+        assertThat(product.qrContenido()).endsWith("/" + product.id() + "/qr-view");
+    }
+
+    @Test
+    void previewAndConfirmationAreScopedAndAtomic() throws Exception {
+        long first = company("catalogone");
+        long second = company("catalogtwo");
+        var duplicates = products.importFromExcel(first, excel("AB", "ab", ""), true);
+        assertThat(duplicates.importedCount()).isZero();
+        assertThat(duplicates.rows().get(1).line()).isEqualTo(3);
+        assertThat(duplicates.rows().get(1).error()).contains("repetido");
+        assertThat(duplicates.rows().get(2).error()).contains("codigo");
+        var file = excel("001", "002");
+        var preview = products.importFromExcel(first, file, false);
+        assertThat(preview.rows()).hasSize(2);
+        assertThat(products.findAll(first, "")).isEmpty();
+        assertThat(products.importFromExcel(first, excel("002"), true).importedCount()).isOne();
+        assertThat(products.importFromExcel(first, file, true).importedCount()).isZero();
+        assertThat(products.findAll(first, "")).hasSize(1);
+        assertThat(products.importFromExcel(second, file, true).importedCount()).isEqualTo(2);
+        var product = products.findByBarcode(second, "000001");
+        assertThat(product.codigo()).isEqualTo("001");
+        assertThat(product.precioCosto()).isEqualByComparingTo("1200.50");
+        assertThat(product.precioVenta()).isEqualByComparingTo("3500");
+        assertThat(product.stockActual()).isEqualByComparingTo("5.25");
+    }
 
     @Test
     void paymentWithoutExtensionAndCalendarRenewal() {
@@ -159,6 +267,9 @@ class AccessTest extends PostgresTestBase {
         cashier(id);
         String path = "/api/config/mi-empresa";
         String employee = token("profile");
+        http.perform(get("/api/dashboard/setup").header("Authorization", employee)).andExpect(status().isForbidden());
+        http.perform(multipart("/api/productos/importar-excel/confirmar").file(excel("001"))
+                .header("Authorization", employee)).andExpect(status().isForbidden());
         http.perform(get(path).header("Authorization", employee)).andExpect(status().isForbidden());
         http.perform(put(path).header("Authorization", employee).contentType("application/json")
                 .content("{\"name\":\"Blocked\"}")).andExpect(status().isForbidden());
@@ -177,6 +288,14 @@ class AccessTest extends PostgresTestBase {
                 """.formatted(other))).andExpect(status().isOk()).andExpect(jsonPath("$.code").value("profile"))
                 .andExpect(jsonPath("$.name").value("Libreria"));
         http.perform(get(path).header("Authorization", admin)).andExpect(jsonPath("$.email").value("admin@example.com"));
+        http.perform(get("/api/dashboard/setup").header("Authorization", admin))
+                .andExpect(jsonPath("$.profile").value(true)).andExpect(jsonPath("$.password").value(true))
+                .andExpect(jsonPath("$.employees").value(true)).andExpect(jsonPath("$.products").value(false))
+                .andExpect(jsonPath("$.cash").value(false)).andExpect(jsonPath("$.sale").value(false));
+        http.perform(multipart("/api/productos/importar-excel/confirmar").file(excel("001"))
+                .header("Authorization", admin)).andExpect(jsonPath("$.importedCount").value(1));
+        http.perform(get("/api/dashboard/setup").header("Authorization", admin))
+                .andExpect(jsonPath("$.products").value(true));
         http.perform(get("/api/config/billing").header("Authorization", admin))
                 .andExpect(jsonPath("$.commercialName").value("Libreria")).andExpect(jsonPath("$.ruc").value("123123-1"));
         assertThat(db.queryForObject("select nombre from empresa where id=?", String.class, other)).isEqualTo("unrelated");

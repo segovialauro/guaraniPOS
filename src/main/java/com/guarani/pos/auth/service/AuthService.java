@@ -82,7 +82,7 @@ public class AuthService {
                 .orElseThrow(() -> invalidQuickPin(tenantCode, clientIp));
 
         if (!"ACTIVO".equals(user.getStatus())
-                || !("CAJERO".equals(user.getRoleCode()) || "SUPERVISOR".equals(user.getRoleCode()))) {
+                || !UserAdminService.EMPLOYEE_ROLES.contains(user.getRoleCode())) {
             throw invalidQuickPin(tenantCode, clientIp);
         }
         access.validateAccess(user);

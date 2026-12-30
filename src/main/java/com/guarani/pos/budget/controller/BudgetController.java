@@ -21,7 +21,8 @@ public class BudgetController {
 
     @GetMapping
     public List<BudgetResponse> findRecent() {
-        return budgetService.findRecent(SecurityUtils.getCurrentCompanyId());
+        Long seller = "VENDEDOR".equals(SecurityUtils.getCurrentRole()) ? SecurityUtils.getCurrentUserId() : null;
+        return budgetService.findRecent(SecurityUtils.getCurrentCompanyId(), seller);
     }
 
     @PostMapping

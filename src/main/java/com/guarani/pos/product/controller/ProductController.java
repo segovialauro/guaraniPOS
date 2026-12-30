@@ -43,6 +43,11 @@ public class ProductController {
         return productService.findAll(SecurityUtils.getCurrentCompanyId(), q);
     }
 
+    @GetMapping("/catalogo")
+    public List<com.guarani.pos.product.dto.CatalogProduct> catalog(@RequestParam(defaultValue = "") String q) {
+        return productService.catalog(SecurityUtils.getCurrentCompanyId(), q);
+    }
+
     @GetMapping("/{id}")
     public ProductResponse findById(@PathVariable Long id) {
         return productService.findById(SecurityUtils.getCurrentCompanyId(), id);
@@ -63,9 +68,14 @@ public class ProductController {
                 .body(content);
     }
 
-    @PostMapping("/importar-excel")
+    @PostMapping("/importar-excel/vista-previa")
+    public ProductImportResponse preview(@RequestParam("file") MultipartFile file) {
+        return productService.importFromExcel(SecurityUtils.getCurrentCompanyId(), file, false);
+    }
+
+    @PostMapping("/importar-excel/confirmar")
     public ProductImportResponse importExcel(@RequestParam("file") MultipartFile file) {
-        return productService.importFromExcel(SecurityUtils.getCurrentCompanyId(), file);
+        return productService.importFromExcel(SecurityUtils.getCurrentCompanyId(), file, true);
     }
 
     @PutMapping("/{id}")

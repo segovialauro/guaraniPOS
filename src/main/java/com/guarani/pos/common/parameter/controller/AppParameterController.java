@@ -32,6 +32,10 @@ public class AppParameterController {
 
     @GetMapping
     public List<AppParameterResponse> findByGroupCode(@RequestParam String groupCode) {
+        if ("VENDEDOR".equals(SecurityUtils.getCurrentRole()) && !java.util.Set.of(
+                "CUSTOMER_DOCUMENT_TYPE", "CUSTOMER_GENDER", "CUSTOMER_SEGMENT", "CUSTOMER_TAX_PROFILE").contains(groupCode)) {
+            throw new com.guarani.pos.shared.exception.ForbiddenOperationException("Grupo no disponible para vendedores.");
+        }
         return appParameterService.findByGroupCode(SecurityUtils.getCurrentCompanyId(), groupCode);
     }
 

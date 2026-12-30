@@ -63,6 +63,8 @@ public class AuthorizationService {
         Set<String> permissions = new LinkedHashSet<>();
 
         switch (role) {
+            case "VENDEDOR" -> permissions.addAll(Set.of("CATALOGO_VER", "CLIENTE_VER", "CLIENTE_CREAR",
+                    "PRESUPUESTO_CREAR", "PRESUPUESTO_VER_PROPIOS"));
             case "SUPER_ADMIN", "ADMIN_EMPRESA" -> {
                 permissions.add(INVENTARIO_VER);
                 permissions.add(INVENTARIO_AJUSTAR);

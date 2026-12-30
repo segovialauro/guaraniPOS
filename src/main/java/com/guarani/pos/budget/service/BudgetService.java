@@ -60,9 +60,10 @@ public class BudgetService {
     }
 
     @Transactional(readOnly = true)
-    public List<BudgetResponse> findRecent(Long companyId) {
-        return budgetRepository.findTop20ByCompanyIdOrderByFechaDesc(companyId)
-                .stream()
+    public List<BudgetResponse> findRecent(Long companyId, Long sellerId) {
+        var recent = sellerId == null ? budgetRepository.findTop20ByCompanyIdOrderByFechaDesc(companyId)
+                : budgetRepository.findTop20ByCompanyIdAndCreatedByIdOrderByFechaDesc(companyId, sellerId);
+        return recent.stream()
                 .map(this::toResponse)
                 .toList();
     }
@@ -75,6 +76,11 @@ public class BudgetService {
 
         User user = userRepository.findByIdAndCompanyId(userId, companyId)
                 .orElseThrow(() -> new IllegalArgumentException("Usuario no encontrado."));
+        if ("VENDEDOR".equals(user.getRoleCode()) &&
+                ((request.globalDiscountAmount() != null && request.globalDiscountAmount().signum() != 0)
+                || request.items().stream().anyMatch(i -> i.discountAmount() != null && i.discountAmount().signum() != 0))) {
+            throw new com.guarani.pos.shared.exception.ForbiddenOperationException("El vendedor no puede aplicar descuentos manuales.");
+        }
 
         Customer customer = null;
         if (request.customerId() != null) {

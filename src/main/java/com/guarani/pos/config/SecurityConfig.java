@@ -45,9 +45,14 @@ public class SecurityConfig {
                         .requestMatchers("/api/auth/login", "/api/auth/quick-pin", "/api/health", "/api/public/**").permitAll()
                         .requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
                         .requestMatchers("/api/admin/clientes", "/api/admin/clientes/**").hasRole("SUPER_ADMIN")
-                        .requestMatchers("/api/config/billing", "/api/config/mi-empresa",
+                        .requestMatchers("/api/config/billing", "/api/config/mi-empresa", "/api/dashboard/setup",
+                                "/api/productos/importar-excel/**", "/api/productos/plantilla-excel",
                                 "/api/usuarios", "/api/usuarios/**").hasAnyRole("ADMIN_EMPRESA", "SUPER_ADMIN")
-                        .anyRequest().authenticated());
+                        .requestMatchers(HttpMethod.GET, "/api/auth/me/permissions", "/api/productos/catalogo",
+                                "/api/clientes", "/api/presupuestos", "/api/common/parameters").authenticated()
+                        .requestMatchers(HttpMethod.POST, "/api/auth/change-temporary-password",
+                                "/api/clientes", "/api/presupuestos").authenticated()
+                        .anyRequest().hasAnyRole("CAJERO", "SUPERVISOR", "ADMIN_EMPRESA", "SUPER_ADMIN"));
 
         http.addFilterBefore(jwtAuthenticationFilter, UsernamePasswordAuthenticationFilter.class);
 

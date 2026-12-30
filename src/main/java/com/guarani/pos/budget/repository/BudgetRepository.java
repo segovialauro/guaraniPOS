@@ -11,6 +11,7 @@ import com.guarani.pos.budget.model.Budget;
 public interface BudgetRepository extends JpaRepository<Budget, Long> {
 
     List<Budget> findTop20ByCompanyIdOrderByFechaDesc(Long companyId);
+    List<Budget> findTop20ByCompanyIdAndCreatedByIdOrderByFechaDesc(Long companyId, Long userId);
 
     long countByCompanyId(Long companyId);
 
