@@ -1,6 +1,7 @@
 package com.guarani.pos.purchase.controller;
 
 import com.guarani.pos.purchase.dto.*;
+import com.guarani.pos.purchase.service.ReplenishmentService;
 import com.guarani.pos.purchase.service.PurchaseService;
 import com.guarani.pos.security.SecurityUtils;
 import jakarta.validation.Valid;
@@ -14,8 +15,21 @@ public class PurchaseController {
 
     private final PurchaseService purchaseService;
 
-    public PurchaseController(PurchaseService purchaseService) {
+    private final ReplenishmentService replenishment;
+
+    public PurchaseController(PurchaseService purchaseService, ReplenishmentService replenishment) {
         this.purchaseService = purchaseService;
+        this.replenishment = replenishment;
+    }
+
+    @GetMapping("/reposicion")
+    public List<ReplenishmentService.Suggestion> suggestions() {
+        return replenishment.suggestions(SecurityUtils.getCurrentCompanyId(), SecurityUtils.getCurrentUserId());
+    }
+
+    @PostMapping("/reposicion")
+    public PurchaseResponse order(@Valid @RequestBody ReplenishmentService.Order request) {
+        return replenishment.order(SecurityUtils.getCurrentCompanyId(), SecurityUtils.getCurrentUserId(), request);
     }
 
     @GetMapping("/resumen")

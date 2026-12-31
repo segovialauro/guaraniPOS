@@ -44,6 +44,7 @@ public class SecurityConfig {
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers("/api/auth/login", "/api/auth/quick-pin", "/api/health", "/api/public/**").permitAll()
                         .requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
+                        .requestMatchers("/api/compras/reposicion").hasAnyRole("SUPERVISOR", "ADMIN_EMPRESA", "SUPER_ADMIN")
                         .requestMatchers("/api/comisiones", "/api/comisiones/**").hasAnyRole("ADMIN_EMPRESA", "SUPER_ADMIN")
                         .requestMatchers("/api/admin/clientes", "/api/admin/clientes/**").hasRole("SUPER_ADMIN")
                         .requestMatchers("/api/config/billing", "/api/config/mi-empresa", "/api/dashboard/setup",

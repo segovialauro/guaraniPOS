@@ -10,6 +10,7 @@ public record DashboardSummaryResponse(
         long monthSalesCount,
         BigDecimal monthSalesAmount,
         long lowStockCount,
+        long replenishmentCount,
         long pendingBudgetsCount,
         long overduePromissoryNotesCount,
         long activeUsersCount

@@ -6,7 +6,7 @@ import com.guarani.pos.company.model.Company;
 import com.guarani.pos.company.repository.CompanyRepository;
 import com.guarani.pos.dashboard.dto.DashboardSummaryResponse;
 import com.guarani.pos.pagare.repository.PagareRepository;
-import com.guarani.pos.product.repository.StockRepository;
+import com.guarani.pos.purchase.service.ReplenishmentService;
 import com.guarani.pos.sale.repository.SaleRepository;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -20,20 +20,20 @@ public class DashboardService {
 
     private final CompanyRepository companyRepository;
     private final SaleRepository saleRepository;
-    private final StockRepository stockRepository;
+    private final ReplenishmentService replenishment;
     private final BudgetRepository budgetRepository;
     private final PagareRepository pagareRepository;
     private final UserRepository userRepository;
 
     public DashboardService(CompanyRepository companyRepository,
                             SaleRepository saleRepository,
-                            StockRepository stockRepository,
+                            ReplenishmentService replenishment,
                             BudgetRepository budgetRepository,
                             PagareRepository pagareRepository,
                             UserRepository userRepository) {
         this.companyRepository = companyRepository;
         this.saleRepository = saleRepository;
-        this.stockRepository = stockRepository;
+        this.replenishment = replenishment;
         this.budgetRepository = budgetRepository;
         this.pagareRepository = pagareRepository;
         this.userRepository = userRepository;
@@ -58,7 +58,7 @@ public class DashboardService {
         long monthSalesCount = saleRepository.countByCompanyAndPeriod(companyId, monthStart, tomorrowStart);
         BigDecimal monthSalesAmount = saleRepository.sumByCompanyAndPeriod(companyId, monthStart, tomorrowStart);
 
-        long lowStockCount = stockRepository.countLowStock(companyId);
+        var alert = replenishment.alert(companyId);
         long pendingBudgetsCount = budgetRepository.countPending(companyId);
         long overduePromissoryNotesCount = pagareRepository.countOverdue(companyId, today);//countOverdue no existe en pagarerepository
         long activeUsersCount = userRepository.countActiveUsers(companyId);
@@ -70,7 +70,8 @@ public class DashboardService {
                 todaySalesAmount == null ? BigDecimal.ZERO : todaySalesAmount,
                 monthSalesCount,
                 monthSalesAmount == null ? BigDecimal.ZERO : monthSalesAmount,
-                lowStockCount,
+                alert.low(),
+                alert.needed(),
                 pendingBudgetsCount,
                 overduePromissoryNotesCount,
                 activeUsersCount

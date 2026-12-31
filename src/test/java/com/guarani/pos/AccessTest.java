@@ -56,6 +56,51 @@ class AccessTest extends PostgresTestBase {
     }
 
     @Test
+    void replenishmentAccountsForOpenOrdersAndDoesNotReceiveStock() throws Exception {
+        long company = company("restock");
+        long other = company("restockother");
+        String admin = countAdmin("restock");
+        String foreign = countAdmin("restockother");
+        cashier(company);
+        products.importFromExcel(company, excel("001","002","003"), true);
+        var supplier = db.queryForObject("insert into proveedor(empresa_id,name) values (?,'Proveedor') returning id", Long.class,company);
+        Long product = db.queryForObject("select id from producto where empresa_id=? and codigo='001'",Long.class,company);
+        db.update("update producto set stock_minimo=0 where empresa_id=?",company);
+        db.update("update producto set stock_minimo=6, stock_actual=5.25 where id=?",product);
+        db.update("update producto set stock_minimo=12, activo=false where empresa_id=? and codigo='003'",company);
+        String path = "/api/compras/reposicion";
+        http.perform(get("/api/dashboard/summary").header("Authorization",admin))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.lowStockCount").value(1))
+                .andExpect(jsonPath("$.replenishmentCount").value(1));
+        http.perform(get(path).header("Authorization",token("restock"))).andExpect(status().isForbidden());
+        http.perform(get(path).header("Authorization",foreign)).andExpect(jsonPath("$.length()").value(0));
+        http.perform(get(path).header("Authorization",admin)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(1)).andExpect(jsonPath("$[0].suggested").value(6.75));
+        String body = """
+                {"supplierId":%d,"number":"001-001-0000001","lines":[
+                 {"productId":%d,"expectedSuggestion":6.75,"quantity":6.75,"costPrice":1000}]}
+                """.formatted(supplier, product);
+        http.perform(post(path).header("Authorization",foreign).contentType("application/json").content(body))
+                .andExpect(status().is4xxClientError());
+        http.perform(post(path).header("Authorization",admin).contentType("application/json").content(body))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.purchaseType").value("ORDEN"))
+                .andExpect(jsonPath("$.receiptStatus").value("PENDIENTE")).andExpect(jsonPath("$.paidAmount").value(0))
+                .andExpect(jsonPath("$.total").value(6750));
+        assertThat(db.queryForObject("select stock_actual from producto where id=?", Double.class, product)).isEqualTo(5.25);
+        http.perform(post(path).header("Authorization",admin).contentType("application/json")
+                .content(body.replace("0000001","0000002"))).andExpect(status().is4xxClientError());
+        http.perform(get(path).header("Authorization",admin)).andExpect(jsonPath("$[0].suggested").value(0));
+        http.perform(get("/api/dashboard/summary").header("Authorization",admin))
+                .andExpect(jsonPath("$.lowStockCount").value(1)).andExpect(jsonPath("$.replenishmentCount").value(0));
+        db.update("update compra set receipt_status='RECIBIDA_PARCIAL' where empresa_id=?",company);
+        db.update("update compra_detalle set received_quantity=2 where producto_id=?",product);
+        http.perform(get(path).header("Authorization",admin)).andExpect(jsonPath("$[0].incoming").value(4.75))
+                .andExpect(jsonPath("$[0].suggested").value(2));
+        db.update("update compra set status='ANULADA' where empresa_id=?",company);
+        http.perform(get(path).header("Authorization",admin)).andExpect(jsonPath("$[0].suggested").value(6.75));
+    }
+
+    @Test
     void physicalCountsRequireIndependentApprovalAndCurrentStock() throws Exception {
         long company = company("counts");
         long other = company("countsother");
