@@ -81,7 +81,8 @@ import com.lowagie.text.pdf.PdfWriter;
 public class SaleService {
 
     private static final List<String> ALLOWED_METHODS = List.of(
-            "EFECTIVO", "TRANSFERENCIA", "TARJETA_DEBITO", "TARJETA_CREDITO", "QR");
+            "EFECTIVO", "TRANSFERENCIA", "TARJETA_DEBITO", "TARJETA_CREDITO", "QR", "CREDITO_CLIENTE");
+    private final com.guarani.pos.pagare.service.PagareService receivables;
 
     private final SaleRepository saleRepository;
     private final SalePaymentRepository salePaymentRepository;
@@ -97,6 +98,7 @@ public class SaleService {
     private final ElectronicInvoiceService electronicInvoiceService;
 
     public SaleService(SaleRepository saleRepository,
+                       com.guarani.pos.pagare.service.PagareService receivables,
                        SalePaymentRepository salePaymentRepository,
                        ProductRepository productRepository,
                        CustomerRepository customerRepository,
@@ -110,6 +112,7 @@ public class SaleService {
                        ElectronicInvoiceService electronicInvoiceService) {
         this.saleRepository = saleRepository;
         this.salePaymentRepository = salePaymentRepository;
+        this.receivables = receivables;
         this.productRepository = productRepository;
         this.customerRepository = customerRepository;
         this.companyRepository = companyRepository;
@@ -407,6 +410,9 @@ public class SaleService {
         validateDiscountLimit(subtotalBeforeDiscounts, discountTotal, SecurityUtils.getCurrentRole());
 
         List<SalePaymentRequest> paymentRequests = normalizePayments(request, total);
+        boolean credit = paymentRequests.stream().anyMatch(p -> "CREDITO_CLIENTE".equals(p.method()));
+        if (credit && paymentRequests.size()!=1)
+            throw new IllegalArgumentException("El crédito al cliente debe cubrir toda la venta.");
         BigDecimal paymentTotal = paymentRequests.stream().map(SalePaymentRequest::amount).reduce(BigDecimal.ZERO, BigDecimal::add);
         if (paymentTotal.compareTo(total) != 0) {
             throw new IllegalArgumentException("La suma de cobros debe coincidir exactamente con el total de la venta.");
@@ -440,9 +446,14 @@ public class SaleService {
             sale.addPayment(payment);
         }
 
-        updateCashSessionTotals(cashSession, paymentRequests, total);
+        if (!credit) updateCashSessionTotals(cashSession, paymentRequests, total);
 
         Sale saved = saleRepository.save(sale);
+        if (credit) {
+            if ("ELECTRONICO".equalsIgnoreCase(saved.getFiscalDocumentType()))
+                throw new IllegalArgumentException("La facturación electrónica aún no admite ventas a crédito.");
+            receivables.finance(saved, paymentRequests.get(0).reference());
+        }
         if ("ELECTRONICO".equalsIgnoreCase(saved.getFiscalDocumentType())) {
             BillingConfig config = billingConfigRepository.findFirstByCompany_IdOrderByIdDesc(companyId)
                     .orElseThrow(() -> new IllegalArgumentException("No existe configuracion de facturacion electronica."));
@@ -594,6 +605,7 @@ public class SaleService {
     }
 
     private void refreshAfterReversal(Sale sale) {
+        receivables.reconcile(sale);
         if (sale.getPayments().isEmpty()) {
             throw new IllegalArgumentException("No se pudo identificar la caja de la venta.");
         }
@@ -985,9 +997,10 @@ public class SaleService {
 
             document.add(new Paragraph(" ", normalFont));
             for (SalePaymentResponse payment : ticket.payments()) {
-                document.add(new Paragraph("Cobro " + labelForMethod(payment.method()) + ": " + formatMoney(payment.amount()), normalFont));
+                String concept = "CREDITO_CLIENTE".equals(payment.method()) ? "Pendiente a crédito" : "Cobro " + labelForMethod(payment.method());
+                document.add(new Paragraph(concept + ": " + formatMoney(payment.amount()), normalFont));
                 if (payment.reference() != null && !payment.reference().isBlank()) {
-                    document.add(new Paragraph("Ref: " + payment.reference(), normalFont));
+                    document.add(new Paragraph(("CREDITO_CLIENTE".equals(payment.method()) ? "Vencimiento: " : "Ref: ") + payment.reference(), normalFont));
                 }
             }
             if (ticket.amountReceived() != null) {

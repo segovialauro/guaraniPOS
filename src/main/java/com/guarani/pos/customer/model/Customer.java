@@ -53,6 +53,11 @@ public class Customer {
     @Column(nullable = false)
     private boolean activo = true;
 
+    @jakarta.persistence.Column(name="limite_credito", precision=15, scale=2)
+    private java.math.BigDecimal creditLimit;
+    public java.math.BigDecimal getCreditLimit() { return creditLimit; }
+    public void setCreditLimit(java.math.BigDecimal limit) { creditLimit = limit; }
+
     @Column(name = "creado_en", nullable = false)
     private LocalDateTime creadoEn = LocalDateTime.now();
 

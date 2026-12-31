@@ -23,6 +23,7 @@ public interface SalePaymentRepository extends JpaRepository<SalePayment, Long> 
                    sum(p.monto) over (partition by p.venta_id) as paid_total
             from venta_pago p join venta v on v.id = p.venta_id
             where p.caja_turno_id = :cashSessionId
+              and p.metodo_pago <> 'CREDITO_CLIENTE'
               and v.estado in ('CONFIRMADA', 'DEVUELTA_PARCIAL')
         )
         select metodo_pago as method,

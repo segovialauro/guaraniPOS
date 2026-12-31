@@ -11,7 +11,7 @@ public record PagareCreateRequest(
         Long saleId,
         @NotNull LocalDate issueDate,
         @NotNull LocalDate dueDate,
-        @NotNull @DecimalMin(value = "0.01", inclusive = true) BigDecimal amount,
-        String observation
+        @NotNull @DecimalMin(value = "0.01", inclusive = true) @jakarta.validation.constraints.Digits(integer=13,fraction=2) BigDecimal amount,
+        @jakarta.validation.constraints.Size(max=500) String observation
 ) {
 }

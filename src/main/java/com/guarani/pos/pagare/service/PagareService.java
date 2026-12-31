@@ -29,7 +29,6 @@ import com.guarani.pos.pagare.model.Pagare;
 import com.guarani.pos.pagare.model.PagarePago;
 import com.guarani.pos.pagare.repository.PagareRepository;
 import com.guarani.pos.sale.model.Sale;
-import com.guarani.pos.sale.repository.SaleRepository;
 
 @Service
 public class PagareService {
@@ -37,7 +36,6 @@ public class PagareService {
     private final PagareRepository pagareRepository;
     private final CompanyRepository companyRepository;
     private final CustomerRepository customerRepository;
-    private final SaleRepository saleRepository;
     private final UserRepository userRepository;
     private final CashSessionRepository cashSessionRepository;
     private final CashMovementRepository cashMovementRepository;
@@ -45,14 +43,12 @@ public class PagareService {
     public PagareService(PagareRepository pagareRepository,
                          CompanyRepository companyRepository,
                          CustomerRepository customerRepository,
-                         SaleRepository saleRepository,
                          UserRepository userRepository,
                          CashSessionRepository cashSessionRepository,
                          CashMovementRepository cashMovementRepository) {
         this.pagareRepository = pagareRepository;
         this.companyRepository = companyRepository;
         this.customerRepository = customerRepository;
-        this.saleRepository = saleRepository;
         this.userRepository = userRepository;
         this.cashSessionRepository = cashSessionRepository;
         this.cashMovementRepository = cashMovementRepository;
@@ -60,8 +56,6 @@ public class PagareService {
 
     @Transactional(readOnly = true)
     public List<PagareResponse> findRecent(Long companyId) {
-        updateOverdueStatuses(companyId);
-
         return pagareRepository.findTop20ByCompanyIdOrderByFechaEmisionDesc(companyId)
                 .stream()
                 .map(this::toResponse)
@@ -70,8 +64,6 @@ public class PagareService {
 
     @Transactional(readOnly = true)
     public List<PagareResponse> findAuditHistory(Long companyId, String from, String to, String status, String q) {
-        updateOverdueStatuses(companyId);
-
         LocalDate fromDate = from != null && !from.isBlank() ? LocalDate.parse(from) : LocalDate.of(2000, 1, 1);
         LocalDate toDate = to != null && !to.isBlank() ? LocalDate.parse(to) : LocalDate.of(2999, 12, 31);
         String normalizedStatus = status != null && !status.isBlank()
@@ -81,15 +73,26 @@ public class PagareService {
                 ? "%" + q.trim().toUpperCase(Locale.ROOT) + "%"
                 : "";
 
-        return pagareRepository.search(companyId, fromDate, toDate, normalizedStatus, queryPattern)
+        return pagareRepository.search(companyId, fromDate, toDate, "", queryPattern)
                 .stream()
                 .map(this::toResponse)
+                .filter(p -> normalizedStatus.isEmpty() || normalizedStatus.equals(p.status()))
                 .toList();
     }
 
     @Transactional
     public PagareResponse create(Long companyId, Long userId, PagareCreateRequest request) {
         companyRepository.lockForOperations(companyId);
+        if (request.saleId()!=null) throw new IllegalArgumentException("El crédito de venta se genera únicamente desde el POS.");
+        var account = credit(companyId,request.customerId());
+        if (account.limit()!=null && request.amount().compareTo(account.available())>0)
+            throw new IllegalArgumentException("El monto supera el crédito disponible.");
+        return issue(companyId,userId,request,null);
+    }
+
+    private PagareResponse issue(Long companyId, Long userId, PagareCreateRequest request, Sale sale) {
+        if (request.dueDate().isBefore(request.issueDate()))
+            throw new IllegalArgumentException("El vencimiento no puede ser anterior a la emisión.");
         Company company = companyRepository.findById(companyId)
                 .orElseThrow(() -> new IllegalArgumentException("Empresa no encontrada."));
 
@@ -99,11 +102,7 @@ public class PagareService {
         User user = userRepository.findByIdAndCompanyId(userId, companyId)
                 .orElseThrow(() -> new IllegalArgumentException("Usuario no encontrado."));
 
-        Sale sale = null;
-        if (request.saleId() != null) {
-            sale = saleRepository.findByIdAndCompany_Id(request.saleId(), companyId)
-                    .orElseThrow(() -> new IllegalArgumentException("Venta no encontrada."));
-        }
+        if (!customer.isActivo()) throw new IllegalArgumentException("Cliente inactivo.");
 
         Pagare pagare = new Pagare();
         pagare.setCompany(company);
@@ -138,6 +137,9 @@ public class PagareService {
             throw new IllegalArgumentException("El pagare esta anulado.");
         }
 
+        if (request.amount().signum()<=0 || request.amount().scale()>2) {
+            throw new IllegalArgumentException("Ingresá un monto positivo con hasta dos decimales.");
+        }
         if (request.amount().compareTo(pagare.getSaldo()) > 0) {
             throw new IllegalArgumentException("El pago no puede superar el saldo pendiente.");
         }
@@ -191,17 +193,68 @@ public class PagareService {
         cashMovementRepository.save(movement);
     }
 
-    private void updateOverdueStatuses(Long companyId) {
-        LocalDate today = LocalDate.now();
+    private static LocalDate today() {
+        return LocalDate.now(java.time.ZoneId.of("America/Asuncion"));
+    }
 
-        var pagares = pagareRepository.findTop20ByCompanyIdOrderByFechaEmisionDesc(companyId);
-        for (Pagare pagare : pagares) {
-            if (("PENDIENTE".equals(pagare.getEstado()) || "PARCIAL".equals(pagare.getEstado()))
-                    && pagare.getFechaVencimiento().isBefore(today)
-                    && pagare.getSaldo().compareTo(BigDecimal.ZERO) > 0) {
-                pagare.setEstado("VENCIDO");
-            }
+    public record Summary(BigDecimal balance, BigDecimal overdue, BigDecimal upcoming) {}
+    public record Credit(BigDecimal limit, BigDecimal outstanding, BigDecimal available) {}
+
+    @Transactional(readOnly=true)
+    public Summary summary(Long company) {
+        var date = today();
+        var totals = pagareRepository.totals(company,date,date.plusDays(7));
+        return new Summary(totals.getBalance(),totals.getOverdue(),totals.getUpcoming());
+    }
+
+    @Transactional(readOnly=true)
+    public Credit credit(Long company, Long customerId) {
+        var customer = customerRepository.findByIdAndCompanyId(customerId,company)
+                .orElseThrow(() -> new IllegalArgumentException("Cliente no encontrado."));
+        var limit = customer.getCreditLimit();
+        var debt = pagareRepository.outstanding(company,customerId);
+        return new Credit(limit, debt, limit == null ? BigDecimal.ZERO : limit.subtract(debt).max(BigDecimal.ZERO));
+    }
+
+    @Transactional
+    public Credit configure(Long company, Long customerId, BigDecimal limit) {
+        companyRepository.lockForOperations(company);
+        var customer = customerRepository.findByIdAndCompanyId(customerId,company)
+                .orElseThrow(() -> new IllegalArgumentException("Cliente no encontrado."));
+        customer.setCreditLimit(limit);
+        return credit(company,customerId);
+    }
+
+    @Transactional
+    public void finance(Sale sale, String due) {
+        var customer = sale.getCustomer();
+        if (customer == null || !customer.isActivo()) throw new IllegalArgumentException("Seleccioná un cliente activo.");
+        LocalDate date;
+        try {
+            date = LocalDate.parse(due == null ? "" : due);
+        } catch (java.time.format.DateTimeParseException ex) {
+            throw new IllegalArgumentException("Indicá el vencimiento del crédito.");
         }
+        var company = sale.getCompany().getId();
+        if (sale.getTotal().signum() <= 0 || credit(company,customer.getId()).available().compareTo(sale.getTotal()) < 0)
+            throw new IllegalArgumentException("Crédito no habilitado o disponible insuficiente.");
+        issue(company,sale.getCreatedBy().getId(), new PagareCreateRequest(customer.getId(),sale.getId(),
+                today(),date,sale.getTotal(),"Venta " + sale.getNumeroOperacion()), sale);
+    }
+
+    @Transactional
+    public void reconcile(Sale sale) {
+        if (!"CREDITO_CLIENTE".equals(sale.getMetodoPago())) return;
+        var note = pagareRepository.findByCompanyIdAndSaleId(sale.getCompany().getId(),sale.getId())
+                .orElseThrow(() -> new IllegalArgumentException("No se encontró la cuenta de la venta."));
+        var paid = note.getMonto().subtract(note.getSaldo());
+        var net = "ANULADA".equals(sale.getEstado()) ? BigDecimal.ZERO : sale.getTotal();
+        if (net.compareTo(paid)<0)
+            throw new IllegalArgumentException("La devolución supera el saldo. Requiere reintegrar cobros ya registrados.");
+        note.setMonto(net);
+        note.setSaldo(net.subtract(paid));
+        note.setEstado(net.signum()==0 ? "ANULADO" : note.getSaldo().signum()==0 ? "PAGADO" :
+                paid.signum()>0 ? "PARCIAL" : "PENDIENTE");
     }
 
     private String generatePagareNumber(Long companyId) {
@@ -214,7 +267,7 @@ public class PagareService {
         if (amount.compareTo(BigDecimal.ZERO) <= 0) {
             return "PAGADO";
         }
-        if (dueDate.isBefore(LocalDate.now())) {
+        if (dueDate.isBefore(today())) {
             return "VENCIDO";
         }
         return "PENDIENTE";
@@ -231,7 +284,8 @@ public class PagareService {
                 pagare.getFechaVencimiento(),
                 pagare.getMonto(),
                 pagare.getSaldo(),
-                pagare.getEstado(),
+                pagare.getSaldo().signum()>0 && !"ANULADO".equals(pagare.getEstado())
+                        && pagare.getFechaVencimiento().isBefore(today()) ? "VENCIDO" : pagare.getEstado(),
                 pagare.getObservacion(),
                 pagare.getPagos().stream()
                         .map(p -> new PagarePaymentResponse(

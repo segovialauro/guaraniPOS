@@ -23,6 +23,47 @@ import java.util.concurrent.*;
 import static org.assertj.core.api.Assertions.*;
 
 class SaleFlowTest extends PostgresTestBase {
+    @Autowired com.guarani.pos.pagare.service.PagareService debts;
+
+    @Test
+    void customerCreditTracksCashOnlyWhenCollected() {
+        var customer = db.queryForObject("insert into cliente(empresa_id,nombre) values(1,'Cuenta') returning id",Long.class);
+        var today = java.time.LocalDate.now(java.time.ZoneId.of("America/Asuncion"));
+        var request = new SaleCreateRequest(customer,"CREDITO_CLIENTE",null,null,null,
+                List.of(new SalePaymentRequest("CREDITO_CLIENTE",amount(20000),today.plusDays(7).toString())),
+                List.of(new SaleItemRequest(1L,amount(2),null)));
+        var token = new TestingAuthenticationToken("test", null, "ROLE_ADMIN_EMPRESA");
+        token.setDetails(new JwtUserDetails(1L,1L,"principal","shared","SHARED","test","ADMIN_EMPRESA"));
+        SecurityContextHolder.getContext().setAuthentication(token);
+        try {
+            assertThatThrownBy(() -> sales.create(1L,1L,request)).hasMessageContaining("Crédito");
+            stock(10);
+            debts.configure(1L,customer,amount(25000));
+            var sale = sales.create(1L,1L,request);
+            assertThatThrownBy(() -> sales.create(1L,1L,request)).hasMessageContaining("Crédito");
+            stock(8);
+            assertThat(debts.summary(1L).upcoming()).isEqualByComparingTo("20000");
+            assertThat(debts.summary(2L).balance()).isZero();
+            assertThat(cash.getCurrent(1L,1L).totalSystem()).isZero();
+            var note = debts.findAuditHistory(1L,null,null,null,null).get(0);
+            assertThat(note.saleId()).isEqualTo(sale.id());
+            var partial = new com.guarani.pos.pagare.dto.PagarePaymentRequest(amount(4000),"EFECTIVO",null);
+            assertThatThrownBy(() -> debts.registerPayment(2L,1L,note.id(),partial)).isInstanceOf(IllegalArgumentException.class);
+            debts.registerPayment(1L,1L,note.id(),partial);
+            assertThatThrownBy(() -> sales.cancel(1L,1L,sale.id(),new SaleCancelRequest("Prueba"))).hasMessageContaining("reintegrar");
+            refund(sale.id(),1);
+            stock(9);
+            assertThat(debts.summary(1L).balance()).isEqualByComparingTo("6000");
+            debts.registerPayment(1L,1L,note.id(),new com.guarani.pos.pagare.dto.PagarePaymentRequest(amount(6000),"TRANSFERENCIA",null));
+            assertThat(debts.credit(1L,customer).available()).isEqualByComparingTo("25000");
+            assertThat(cash.getCurrent(1L,1L).expectedCash()).isEqualByComparingTo("9000");
+            var second = sales.create(1L,1L,request);
+            sales.cancel(1L,1L,second.id(),new SaleCancelRequest("Prueba"));
+            assertThat(debts.summary(1L).balance()).isZero();
+        } finally {
+            SecurityContextHolder.clearContext();
+        }
+    }
     @Autowired CashSessionService cash;
     @Autowired SaleService sales;
     @Autowired JdbcTemplate db;

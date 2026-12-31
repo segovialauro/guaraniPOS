@@ -10,6 +10,25 @@ import java.util.Optional;
 
 public interface PagareRepository extends JpaRepository<Pagare, Long> {
 
+    Optional<Pagare> findByCompanyIdAndSaleId(Long companyId, Long saleId);
+
+    @Query("select coalesce(sum(p.saldo),0) from Pagare p where p.company.id=:company and p.customer.id=:customer and p.estado not in ('ANULADO','PAGADO') and p.saldo>0")
+    java.math.BigDecimal outstanding(Long company, Long customer);
+
+    interface Portfolio {
+        java.math.BigDecimal getBalance();
+        java.math.BigDecimal getOverdue();
+        java.math.BigDecimal getUpcoming();
+    }
+
+    @Query("""
+            select coalesce(sum(p.saldo),0) as balance,
+                   coalesce(sum(case when p.fechaVencimiento < :today then p.saldo else 0 end),0) as overdue,
+                   coalesce(sum(case when p.fechaVencimiento between :today and :endDate then p.saldo else 0 end),0) as upcoming
+            from Pagare p where p.company.id=:company and p.saldo>0 and p.estado not in ('ANULADO','PAGADO')
+            """)
+    Portfolio totals(Long company, LocalDate today, LocalDate endDate);
+
 	List<Pagare> findTop20ByCompanyIdOrderByFechaEmisionDesc(Long companyId);
 
 	Optional<Pagare> findByIdAndCompanyId(Long id, Long companyId);
@@ -30,7 +49,9 @@ public interface PagareRepository extends JpaRepository<Pagare, Long> {
 	@Query("""
 			select p
 			from Pagare p
-			left join p.customer c
+			join fetch p.customer c
+			left join fetch p.sale
+			left join fetch p.pagos
 			where p.company.id = :companyId
 			  and p.fechaEmision >= :fromDate
 			  and p.fechaEmision <= :toDate

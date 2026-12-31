@@ -8,7 +8,7 @@ import java.math.BigDecimal;
 
 public record PagarePaymentRequest(
         @NotNull @DecimalMin(value = "0.01", inclusive = true) BigDecimal amount,
-        @NotBlank String paymentMethod,
-        String observation
+        @NotBlank @jakarta.validation.constraints.Pattern(regexp="EFECTIVO|TRANSFERENCIA|TARJETA_DEBITO|TARJETA_CREDITO|QR") String paymentMethod,
+        @jakarta.validation.constraints.Size(max=500) String observation
 ) {
 }

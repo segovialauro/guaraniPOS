@@ -60,7 +60,7 @@ public class DashboardService {
 
         var alert = replenishment.alert(companyId);
         long pendingBudgetsCount = budgetRepository.countPending(companyId);
-        long overduePromissoryNotesCount = pagareRepository.countOverdue(companyId, today);//countOverdue no existe en pagarerepository
+        long overduePromissoryNotesCount = pagareRepository.countOverdue(companyId, LocalDate.now(java.time.ZoneId.of("America/Asuncion")));
         long activeUsersCount = userRepository.countActiveUsers(companyId);
 
         return new DashboardSummaryResponse(

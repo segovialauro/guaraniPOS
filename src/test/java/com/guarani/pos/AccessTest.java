@@ -56,6 +56,34 @@ class AccessTest extends PostgresTestBase {
     }
 
     @Test
+    void onlyOwningAdminSetsLimitsAndOverdueIncludesOlderNotes() throws Exception {
+        long company = company("cartera");
+        company("carteraotra");
+        String admin = countAdmin("cartera");
+        String other = countAdmin("carteraotra");
+        cashier(company);
+        String clerk = token("cartera");
+        var client = db.queryForObject("insert into cliente(empresa_id,nombre) values (?,'Cliente') returning id", Long.class,company);
+        String path = "/api/pagares/credito/" + client;
+        String limit = "{\"amount\":500}";
+        http.perform(put(path).header("Authorization",clerk).contentType("application/json").content(limit))
+                .andExpect(status().isForbidden());
+        http.perform(put(path).header("Authorization",other).contentType("application/json").content(limit))
+                .andExpect(status().is4xxClientError());
+        http.perform(put(path).header("Authorization",admin).contentType("application/json").content(limit))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.available").value(500));
+        db.update("""
+                insert into pagare(empresa_id,cliente_id,numero_pagare,fecha_emision,fecha_vencimiento,monto,saldo,estado)
+                select ?,?,'T-'||n,current_date-40-n,current_date-10,10,10,'PENDIENTE' from generate_series(1,22) n
+                """,company,client);
+        http.perform(get(path).header("Authorization",clerk)).andExpect(jsonPath("$.available").value(280));
+        http.perform(get("/api/pagares/auditoria?status=VENCIDO").header("Authorization",admin))
+                .andExpect(jsonPath("$.length()").value(22));
+        http.perform(get("/api/pagares/resumen").header("Authorization",admin))
+                .andExpect(jsonPath("$.overdue").value(220));
+    }
+
+    @Test
     void payablesIncludePartialBalancesAndSeparateDueDates() throws Exception {
         long id = company("cuentas");
         company("otracuentas");

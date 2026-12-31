@@ -16,6 +16,24 @@ public class PagareController {
 
     private final PagareService pagareService;
 
+    @GetMapping("/resumen")
+    public PagareService.Summary summary() {
+        return pagareService.summary(SecurityUtils.getCurrentCompanyId());
+    }
+
+    @GetMapping("/credito/{id}")
+    public PagareService.Credit credit(@PathVariable Long id) {
+        return pagareService.credit(SecurityUtils.getCurrentCompanyId(), id);
+    }
+
+    public record Limit(@jakarta.validation.constraints.NotNull @jakarta.validation.constraints.PositiveOrZero
+                        @jakarta.validation.constraints.Digits(integer=13,fraction=2) java.math.BigDecimal amount) {}
+
+    @PutMapping("/credito/{id}")
+    public PagareService.Credit configure(@PathVariable Long id, @Valid @RequestBody Limit limit) {
+        return pagareService.configure(SecurityUtils.getCurrentCompanyId(), id, limit.amount());
+    }
+
     public PagareController(PagareService pagareService) {
         this.pagareService = pagareService;
     }
