@@ -23,6 +23,29 @@ import java.util.concurrent.*;
 import static org.assertj.core.api.Assertions.*;
 
 class SaleFlowTest extends PostgresTestBase {
+    @Autowired com.guarani.pos.dashboard.service.FinanceService finance;
+
+    @Test
+    void marginUsesOriginalCostAndNetLines() {
+        var month = java.time.YearMonth.now(java.time.ZoneId.of("America/Asuncion"));
+        db.update("update producto set precio_costo=3000 where id=1");
+        var sale = sell(1L,3,24000,0);
+        db.update("update producto set precio_costo=7000 where id=1");
+        refund(sale.id(),1);
+        var report = finance.report(1,month);
+        var current = report.months().get(0);
+        assertThat(report.months()).hasSize(6);
+        assertThat(current.sales()).isEqualByComparingTo("16000");
+        assertThat(current.cost()).isEqualByComparingTo("6000");
+        assertThat(current.gross()).isEqualByComparingTo("10000");
+        assertThat(current.margin()).isEqualByComparingTo("62.50");
+        assertThat(current.collected()).isEqualByComparingTo("16000");
+        assertThat(report.products().get(0).profit()).isEqualByComparingTo("10000");
+        assertThat(report.inventory().value()).isEqualByComparingTo("56000");
+        db.update("update venta_detalle set costo_unitario_venta=null");
+        assertThat(finance.report(1,month).months().get(0).result()).isNull();
+        assertThat(finance.report(2,month).months().get(0).sales()).isZero();
+    }
     @Autowired com.guarani.pos.pagare.service.PagareService debts;
 
     @Test
@@ -52,6 +75,10 @@ class SaleFlowTest extends PostgresTestBase {
             assertThat(cash.getCurrent(1L,1L).expectedCash()).isEqualByComparingTo("10000");
             assertThat(cash.getCurrent(1L,1L).totalSystem()).isEqualByComparingTo("5000");
             assertThat(debts.summary(1L).balance()).isEqualByComparingTo("16500");
+            var monthly = finance.report(1, java.time.YearMonth.now(java.time.ZoneId.of("America/Asuncion")));
+            assertThat(monthly.months().get(0).collected()).isEqualByComparingTo("5000");
+            assertThat(monthly.forecast().stream().map(com.guarani.pos.dashboard.service.FinanceService.Horizon::receivable)
+                    .reduce(BigDecimal.ZERO,BigDecimal::add)).isEqualByComparingTo("16500");
             assertThat(debts.plan(1L,sale.id())).startsWith("%PDF".getBytes());
             assertThatThrownBy(() -> debts.plan(2L,sale.id())).isInstanceOf(IllegalArgumentException.class);
             assertThatThrownBy(() -> refund(sale.id(),1)).hasMessageContaining("refinanciación");

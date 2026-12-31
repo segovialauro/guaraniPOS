@@ -8,6 +8,10 @@ import java.math.BigDecimal;
 @Entity
 @Table(name = "venta_detalle")
 public class SaleDetail {
+    @Column(name = "costo_unitario_venta", precision = 15, scale = 2)
+    private BigDecimal unitCostAtSale;
+
+    public void setUnitCostAtSale(BigDecimal cost) { this.unitCostAtSale = cost; }
 
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)

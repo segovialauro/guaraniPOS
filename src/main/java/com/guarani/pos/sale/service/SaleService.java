@@ -372,6 +372,7 @@ public class SaleService {
             BigDecimal subtotal = grossSubtotal.subtract(itemDiscount);
 
             SaleDetail detail = new SaleDetail();
+            detail.setUnitCostAtSale(product.getPrecioCosto());
             detail.setProduct(product);
             detail.setProductoCodigo(product.getCodigo());
             detail.setProductoNombre(product.getNombre());

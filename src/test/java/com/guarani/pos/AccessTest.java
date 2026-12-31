@@ -56,6 +56,36 @@ class AccessTest extends PostgresTestBase {
     }
 
     @Test
+    void financialDashboardRestrictsExpensesToOwningAdmins() throws Exception {
+        long id = company("finanzas");
+        company("finajena");
+        String owner = countAdmin("finanzas");
+        String other = countAdmin("finajena");
+        cashier(id);
+        String clerk = token("finanzas");
+        String path = "/api/dashboard/finanzas";
+        var today = java.time.LocalDate.now(java.time.ZoneId.of("America/Asuncion"));
+        String url = path+"?month="+java.time.YearMonth.from(today);
+        String expense = """
+                {"category":"ALQUILER","description":"Local","amount":12000,"date":"%s","requestId":"%s"}
+                """.formatted(today,java.util.UUID.randomUUID());
+        http.perform(get(url).header("Authorization",clerk)).andExpect(status().isForbidden());
+        http.perform(post(path+"/gastos").header("Authorization",clerk).contentType("application/json").content(expense))
+                .andExpect(status().isForbidden());
+        for(int i=0;i<2;i++)
+            http.perform(post(path+"/gastos").header("Authorization",owner).contentType("application/json").content(expense))
+                    .andExpect(status().isOk());
+        http.perform(get(url).header("Authorization",owner)).andExpect(jsonPath("$.months[0].result").value(-12000))
+                .andExpect(jsonPath("$.months[0].flow").value(-12000)).andExpect(jsonPath("$.expenses.length()").value(1));
+        http.perform(get(url).header("Authorization",other)).andExpect(jsonPath("$.expenses").isEmpty());
+        var key = db.queryForObject("select id from gasto_operativo where empresa_id=?",Long.class,id);
+        String cancel = path+"/gastos/"+key+"/anular";
+        http.perform(post(cancel).header("Authorization",other)).andExpect(status().is4xxClientError());
+        http.perform(post(cancel).header("Authorization",owner)).andExpect(status().isOk());
+        http.perform(get(url).header("Authorization",owner)).andExpect(jsonPath("$.months[0].flow").value(0));
+    }
+
+    @Test
     void collectionPromisesFollowRealPaymentsAndRefinanceOnlyOutstanding() throws Exception {
         long id = company("cobranza");
         company("ajena");
