@@ -56,6 +56,72 @@ class AccessTest extends PostgresTestBase {
     }
 
     @Test
+    void physicalCountsRequireIndependentApprovalAndCurrentStock() throws Exception {
+        long company = company("counts");
+        long other = company("countsother");
+        users.create(company, new UserAdminRequest("703", "Depósito", "Password42", "0188", "DEPOSITO", true));
+        String worker = "Bearer " + auth.quickPin(new QuickPinRequest("counts", "0188"), "local").token();
+        String admin = countAdmin("counts");
+        String foreign = countAdmin("countsother");
+        cashier(other);
+        products.importFromExcel(company, excel("001"), true);
+        Long product = db.queryForObject("select id from producto where empresa_id=?", Long.class, company);
+        String url = "/api/inventario/conteos";
+        String body = """
+                {"productId":%d,"expected":5.25,"actual":0,"note":"Recuento"}
+                """.formatted(product);
+        http.perform(get(url).header("Authorization",token("countsother"))).andExpect(status().isForbidden());
+        http.perform(post(url).header("Authorization",admin).contentType("application/json").content(body))
+                .andExpect(status().isForbidden());
+        http.perform(post(url).header("Authorization",worker).contentType("application/json")
+                .content(body.replace("actual\":0","actual\":-1"))).andExpect(status().is4xxClientError());
+        for (int i=0; i<3; i++) {
+            http.perform(post(url).header("Authorization",worker).contentType("application/json").content(body))
+                    .andExpect(status().isOk());
+            http.perform(post(url).header("Authorization",worker).contentType("application/json").content(body))
+                    .andExpect(status().is4xxClientError());
+            http.perform(get(url).header("Authorization",foreign)).andExpect(jsonPath("$.length()").value(0));
+            http.perform(get(url).header("Authorization",admin)).andExpect(jsonPath("$[0].expected").value(5.25));
+            assertThat(db.queryForObject("select stock_actual from producto where id=?",Double.class,product)).isEqualTo(5.25);
+            long id = db.queryForObject("select id from inventario_conteo where empresa_id=? and estado='PENDIENTE'",
+                    Long.class,company);
+            String review = url + "/" + id + "/revision";
+            String approve = "{\"approve\":true}";
+            for (String invalid : java.util.List.of(worker,foreign)) {
+                http.perform(post(review).header("Authorization",invalid).contentType("application/json").content(approve))
+                        .andExpect(status().is4xxClientError());
+            }
+            if (i==0) {
+                db.update("update producto set stock_actual=3 where id=?",product);
+                db.update("update producto set stock_actual=5.25 where id=?",product);
+                assertThat(db.queryForObject("select estado from inventario_conteo where id=?",String.class,id))
+                        .isEqualTo("DESACTUALIZADO");
+            } else {
+                http.perform(post(review).header("Authorization",admin).contentType("application/json")
+                        .content(i==1 ? "{\"approve\":false,\"reason\":\"Verificar\"}" : approve))
+                        .andExpect(status().isOk());
+            }
+            http.perform(post(review).header("Authorization",admin).contentType("application/json").content(approve))
+                    .andExpect(status().is4xxClientError());
+        }
+        assertThat(db.queryForObject("select stock_actual from producto where id=?",Double.class,product)).isZero();
+        assertThat(db.queryForObject("select count(movimiento_id) from inventario_conteo where empresa_id=?",Integer.class,company)).isOne();
+        http.perform(post(url).header("Authorization",worker).contentType("application/json").content(body.replace("5.25","0")))
+                .andExpect(status().isOk());
+        http.perform(get(url+"?history=true").header("Authorization",admin))
+                .andExpect(jsonPath("$.length()").value(4)).andExpect(jsonPath("$[0].status").value("COINCIDE"));
+    }
+
+    private String countAdmin(String code) throws Exception {
+        var login = auth.login(new LoginRequest(code, "100", "Temporary42"), "local");
+        String response = http.perform(post("/api/auth/change-temporary-password")
+                .header("Authorization", "Bearer " + login.token()).contentType("application/json")
+                .content("{\"newPassword\":\"ChangedProfile42\"}")).andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        return "Bearer " + new com.fasterxml.jackson.databind.ObjectMapper().readTree(response).get("token").asText();
+    }
+
+    @Test
     void warehouseReceivesOnlyPendingStockWithoutFinancialAccess() throws Exception {
         long id = company("warehouse");
         long other = company("warehouseother");

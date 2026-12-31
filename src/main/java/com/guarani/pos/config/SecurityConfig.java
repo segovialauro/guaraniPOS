@@ -52,6 +52,9 @@ public class SecurityConfig {
                         .requestMatchers(HttpMethod.GET, "/api/auth/me/permissions", "/api/inventario/productos",
                                 "/api/inventario/resumen", "/api/inventario/movimientos").authenticated()
                         .requestMatchers(HttpMethod.POST, "/api/auth/change-temporary-password").authenticated()
+                        .requestMatchers(HttpMethod.GET, "/api/inventario/conteos").hasAnyRole("DEPOSITO","ADMIN_EMPRESA","SUPER_ADMIN")
+                        .requestMatchers(HttpMethod.POST, "/api/inventario/conteos").hasRole("DEPOSITO")
+                        .requestMatchers("/api/inventario/conteos/**").hasAnyRole("ADMIN_EMPRESA","SUPER_ADMIN")
                         .requestMatchers("/api/deposito/**").hasRole("DEPOSITO")
                         .requestMatchers(HttpMethod.POST, "/api/presupuestos/*/enviar").hasRole("VENDEDOR")
                         .requestMatchers(HttpMethod.POST, "/api/presupuestos/*/retirar/*", "/api/clientes", "/api/presupuestos")
