@@ -10,6 +10,7 @@ import java.math.BigDecimal;
 public record PurchasePaymentRequest(
         @NotNull
         @DecimalMin(value = "0.0", inclusive = false)
+        @jakarta.validation.constraints.Digits(integer = 13, fraction = 2)
         BigDecimal amount,
 
         @NotBlank @Size(max = 30)

@@ -91,18 +91,15 @@ public class PurchaseService {
     public PurchaseSummaryResponse getSummary(Long companyId, Long userId) {
         authorizationService.checkPermission(companyId, userId, PurchasePermission.COMPRAS_VER);
 
-        LocalDate firstDay = LocalDate.now().withDayOfMonth(1);
+        LocalDate today = LocalDate.now(java.time.ZoneId.of("America/Asuncion"));
+        LocalDate firstDay = today.withDayOfMonth(1);
         LocalDate lastDay = firstDay.plusMonths(1).minusDays(1);
 
         BigDecimal monthlyTotal = nvl(purchaseRepository.sumTotalByDateRange(companyId, firstDay, lastDay));
-        BigDecimal payableTotal = nvl(purchaseRepository.sumPayableBalance(companyId));
-        BigDecimal pendingTotal = nvl(purchaseRepository.sumPendingBalance(companyId));
-        long pendingCount = purchaseRepository.countByCompanyIdAndStatusAndBalanceGreaterThan(
-                companyId,
-                "PENDIENTE",
-                BigDecimal.ZERO);
-
-        return new PurchaseSummaryResponse(monthlyTotal, pendingTotal, payableTotal, pendingCount);
+        var debt = purchaseRepository.payables(companyId, today);
+        return new PurchaseSummaryResponse(monthlyTotal, nvl(debt.getPending()), nvl(debt.getTotal()),
+                debt.getDocuments(), today, nvl(debt.getOverdue()), nvl(debt.getDue7()),
+                nvl(debt.getDue15()), nvl(debt.getDue30()), nvl(debt.getUndated()));
     }
 
     @Transactional(readOnly = true)
@@ -407,6 +404,9 @@ public class PurchaseService {
         User user = userRepository.findByIdAndCompanyId(userId, companyId)
                 .orElseThrow(() -> new IllegalArgumentException("Usuario no encontrado."));
 
+        if ("ANULADA".equals(purchase.getStatus()) || "PAGADO".equals(purchase.getStatus())) {
+            throw new IllegalArgumentException("La compra ya está pagada o anulada.");
+        }
         BigDecimal amount = nvl(request.amount());
         if (amount.compareTo(BigDecimal.ZERO) <= 0) {
             throw new IllegalArgumentException("El pago debe ser mayor a cero.");

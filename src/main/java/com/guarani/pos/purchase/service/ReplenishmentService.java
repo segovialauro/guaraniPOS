@@ -23,9 +23,11 @@ public class ReplenishmentService {
     private final AuthorizationService auth;
     private final CompanyRepository companies;
     private final PurchaseService purchases;
+    private final SupplierPrices prices;
 
     public ReplenishmentService(JdbcTemplate db, AuthorizationService auth, CompanyRepository companies,
-                                PurchaseService purchases) {
+                                PurchaseService purchases, SupplierPrices prices) {
+        this.prices = prices;
         this.db = db;
         this.auth = auth;
         this.companies = companies;
@@ -34,7 +36,8 @@ public class ReplenishmentService {
 
     public record Alert(long low, long needed) {}
     public record Suggestion(long productId, String code, String name, String unit, BigDecimal stock,
-                             BigDecimal minimum, BigDecimal incoming, BigDecimal suggested, BigDecimal cost) {}
+                             BigDecimal minimum, BigDecimal incoming, BigDecimal suggested, BigDecimal cost,
+                             List<SupplierPrices.Price> prices) {}
     public record Line(@NotNull Long productId, @NotNull BigDecimal expectedSuggestion,
                        @NotNull @Positive @Digits(integer=13, fraction=2) BigDecimal quantity,
                        @NotNull @Positive @Digits(integer=13, fraction=2) BigDecimal costPrice) {}
@@ -65,10 +68,13 @@ public class ReplenishmentService {
 
     public List<Suggestion> suggestions(long company, long user) {
         auth.checkPermission(company, user, PurchasePermission.COMPRAS_REGISTRAR);
+        var offers = prices.latest(LOW_STOCK, "p.id in (select id from low_stock where suggested>0)",
+                company, company, company);
         return db.query(LOW_STOCK + """
                 select * from low_stock order by suggested>0 desc, stock_actual<=0 desc, nombre, id
                 """, (rs,n) -> new Suggestion(rs.getLong(1),rs.getString(2),rs.getString(3),rs.getString(4),
-                rs.getBigDecimal(5),rs.getBigDecimal(6),rs.getBigDecimal(7),rs.getBigDecimal(8),rs.getBigDecimal(9)),
+                rs.getBigDecimal(5),rs.getBigDecimal(6),rs.getBigDecimal(7),rs.getBigDecimal(8),rs.getBigDecimal(9),
+                offers.getOrDefault(rs.getLong(1),List.of())),
                 company, company);
     }
 
@@ -76,7 +82,10 @@ public class ReplenishmentService {
     public PurchaseResponse order(long company, long user, Order order) {
         companies.lockForOperations(company);
         var available = new HashMap<Long, BigDecimal>();
-        for (var row : suggestions(company, user)) available.put(row.productId(), row.suggested());
+        auth.checkPermission(company, user, PurchasePermission.COMPRAS_REGISTRAR);
+        db.query(LOW_STOCK + "select id,suggested from low_stock", rs -> {
+            available.put(rs.getLong(1), rs.getBigDecimal(2));
+        }, company, company);
         List<PurchaseItemRequest> items = new ArrayList<>();
         BigDecimal total = BigDecimal.ZERO;
         for (var line : order.lines()) {

@@ -2,6 +2,7 @@ package com.guarani.pos.purchase.controller;
 
 import com.guarani.pos.purchase.dto.*;
 import com.guarani.pos.purchase.service.ReplenishmentService;
+import com.guarani.pos.purchase.service.SupplierPrices;
 import com.guarani.pos.purchase.service.PurchaseService;
 import com.guarani.pos.security.SecurityUtils;
 import jakarta.validation.Valid;
@@ -16,10 +17,17 @@ public class PurchaseController {
     private final PurchaseService purchaseService;
 
     private final ReplenishmentService replenishment;
+    private final SupplierPrices prices;
 
-    public PurchaseController(PurchaseService purchaseService, ReplenishmentService replenishment) {
+    public PurchaseController(PurchaseService purchaseService, ReplenishmentService replenishment, SupplierPrices prices) {
+        this.prices = prices;
         this.purchaseService = purchaseService;
         this.replenishment = replenishment;
+    }
+
+    @GetMapping("/precios/{productId}")
+    public SupplierPrices.Comparison prices(@PathVariable long productId, @RequestParam(defaultValue="0") int page) {
+        return prices.compare(SecurityUtils.getCurrentCompanyId(), SecurityUtils.getCurrentUserId(), productId, page);
     }
 
     @GetMapping("/reposicion")

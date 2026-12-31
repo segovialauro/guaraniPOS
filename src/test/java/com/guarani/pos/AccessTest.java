@@ -56,6 +56,77 @@ class AccessTest extends PostgresTestBase {
     }
 
     @Test
+    void payablesIncludePartialBalancesAndSeparateDueDates() throws Exception {
+        long id = company("cuentas");
+        company("otracuentas");
+        String admin = countAdmin("cuentas");
+        String other = countAdmin("otracuentas");
+        cashier(id);
+        Long supplier = db.queryForObject("insert into proveedor(empresa_id,name) values (?,'Mayorista') returning id", Long.class,id);
+        var today = java.time.LocalDate.now(java.time.ZoneId.of("America/Asuncion"));
+        for (int day : new int[]{-1,0,7,8,15,16,30,31,99}) {
+            db.update("""
+                    insert into compra(empresa_id,proveedor_id,creado_por_usuario_id,invoice_number,purchase_date,due_date,
+                    status,purchase_type,receipt_status,payment_condition,total,balance)
+                    select ?,?,id,?,?,?,'PENDIENTE','DIRECTA','RECIBIDA_TOTAL','CREDITO',100,100
+                    from usuario where empresa_id=? limit 1
+                    """,id,supplier,"FC"+day,today.minusDays(2),day==99 ? null : today.plusDays(day),id);
+        }
+        String summary = "/api/compras/resumen";
+        http.perform(get(summary).header("Authorization",other)).andExpect(jsonPath("$.payableTotal").value(0));
+        http.perform(get(summary).header("Authorization",token("cuentas"))).andExpect(status().isForbidden());
+        http.perform(get(summary).header("Authorization",admin)).andExpect(jsonPath("$.overdue").value(100))
+                .andExpect(jsonPath("$.due7").value(200)).andExpect(jsonPath("$.due15").value(400))
+                .andExpect(jsonPath("$.due30").value(600)).andExpect(jsonPath("$.undated").value(100))
+                .andExpect(jsonPath("$.payableTotal").value(900));
+        Long purchase = db.queryForObject("select id from compra where empresa_id=? and invoice_number='FC7'",Long.class,id);
+        String url = "/api/compras/"+purchase+"/pagos";
+        String payment = "{\"method\":\"TRANSFERENCIA\",\"amount\":40}";
+        http.perform(post(url).header("Authorization",other).contentType("application/json").content(payment))
+                .andExpect(status().is4xxClientError());
+        http.perform(post(url).header("Authorization",admin).contentType("application/json").content(payment))
+                .andExpect(jsonPath("$.status").value("PARCIAL"));
+        http.perform(get(summary).header("Authorization",admin)).andExpect(jsonPath("$.due7").value(160))
+                .andExpect(jsonPath("$.pendingCount").value(9));
+        http.perform(post(url).header("Authorization",admin).contentType("application/json").content(payment.replace("40","61")))
+                .andExpect(status().is4xxClientError());
+        http.perform(post(url).header("Authorization",admin).contentType("application/json").content(payment.replace("40","60")))
+                .andExpect(jsonPath("$.status").value("PAGADO"));
+        http.perform(get(summary).header("Authorization",admin)).andExpect(jsonPath("$.due7").value(100))
+                .andExpect(jsonPath("$.pendingCount").value(8));
+    }
+
+    @Test
+    void ranksSuppliersByLatestPurchaseNotHistoricalMinimum() throws Exception {
+        long company = company("precios");
+        String admin = countAdmin("precios");
+        products.importFromExcel(company, excel("001"), true);
+        Long product = db.queryForObject("select id from producto where empresa_id=? and codigo='001'",Long.class,company);
+        db.update("update producto set stock_minimo=6, stock_actual=1 where id=?",product);
+        Long a = db.queryForObject("insert into proveedor(empresa_id,name) values (?,'A') returning id", Long.class,company);
+        Long b = db.queryForObject("insert into proveedor(empresa_id,name) values (?,'B') returning id", Long.class,company);
+        for (int cost : new int[]{300,100,200}) {
+            Long purchase = db.queryForObject("""
+                    insert into compra(empresa_id,proveedor_id,creado_por_usuario_id,invoice_number,purchase_date,status,
+                    purchase_type,receipt_status,payment_condition)
+                    select ?,?,id,?,date '2026-01-01' + ?,'PENDIENTE','DIRECTA','RECIBIDA','CREDITO'
+                    from usuario where empresa_id=? limit 1 returning id
+                    """,Long.class,company,cost==200 ? b : a,"F-"+cost,cost/100,company);
+            db.update("""
+                    insert into compra_detalle(compra_id,producto_id,product_code,product_name,quantity,cost_price,subtotal,received_quantity)
+                    values (?,?,'001','Prueba',1,?,?,1)
+                    """,purchase,product,cost,cost);
+        }
+        http.perform(get("/api/compras/precios/"+product).header("Authorization",admin))
+                .andExpect(jsonPath("$.prices.length()").value(2))
+                .andExpect(jsonPath("$.prices[0].supplierName").value("B"))
+                .andExpect(jsonPath("$.prices[1].cost").value(300))
+                .andExpect(jsonPath("$.history[2].price.cost").value(100));
+        http.perform(get("/api/compras/reposicion").header("Authorization",admin))
+                .andExpect(jsonPath("$[0].prices[0].cost").value(200));
+    }
+
+    @Test
     void replenishmentAccountsForOpenOrdersAndDoesNotReceiveStock() throws Exception {
         long company = company("restock");
         long other = company("restockother");
@@ -92,11 +163,23 @@ class AccessTest extends PostgresTestBase {
         http.perform(get(path).header("Authorization",admin)).andExpect(jsonPath("$[0].suggested").value(0));
         http.perform(get("/api/dashboard/summary").header("Authorization",admin))
                 .andExpect(jsonPath("$.lowStockCount").value(1)).andExpect(jsonPath("$.replenishmentCount").value(0));
+        String prices = "/api/compras/precios/" + product;
+        http.perform(get(prices).header("Authorization",admin)).andExpect(jsonPath("$.history").isEmpty());
         db.update("update compra set receipt_status='RECIBIDA_PARCIAL' where empresa_id=?",company);
         db.update("update compra_detalle set received_quantity=2 where producto_id=?",product);
         http.perform(get(path).header("Authorization",admin)).andExpect(jsonPath("$[0].incoming").value(4.75))
-                .andExpect(jsonPath("$[0].suggested").value(2));
+                .andExpect(jsonPath("$[0].suggested").value(2))
+                .andExpect(jsonPath("$[0].prices[0].supplierName").value("Proveedor"));
+        http.perform(get(prices).header("Authorization",token("restock"))).andExpect(status().isForbidden());
+        http.perform(get(prices).header("Authorization",foreign)).andExpect(jsonPath("$.history").isEmpty())
+                .andExpect(jsonPath("$.prices").isEmpty());
+        http.perform(get(prices).header("Authorization",admin)).andExpect(jsonPath("$.history[0].received").value(2))
+                .andExpect(jsonPath("$.prices[0].cost").value(1000));
+        db.update("update proveedor set active=false where id=?",supplier);
+        http.perform(get(prices).header("Authorization",admin)).andExpect(jsonPath("$.history[0].active").value(false))
+                .andExpect(jsonPath("$.prices").isEmpty());
         db.update("update compra set status='ANULADA' where empresa_id=?",company);
+        http.perform(get(prices).header("Authorization",admin)).andExpect(jsonPath("$.history").isEmpty());
         http.perform(get(path).header("Authorization",admin)).andExpect(jsonPath("$[0].suggested").value(6.75));
     }
 

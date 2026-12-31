@@ -6,6 +6,12 @@ public record PurchaseSummaryResponse(
         BigDecimal monthlyTotal,
         BigDecimal pendingTotal,
         BigDecimal payableTotal,
-        long pendingCount
+        long pendingCount,
+        java.time.LocalDate asOf,
+        BigDecimal overdue,
+        BigDecimal due7,
+        BigDecimal due15,
+        BigDecimal due30,
+        BigDecimal undated
 ) {
 }
