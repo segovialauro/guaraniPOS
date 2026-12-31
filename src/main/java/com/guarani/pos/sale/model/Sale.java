@@ -13,6 +13,24 @@ import java.util.List;
 @Entity
 @Table(name = "venta")
 public class Sale {
+    @Column(name="cuota_cantidad") private Integer installmentCount;
+    @Column(name="cuota_frecuencia") private String frequency;
+    @Column(name="cuota_tasa") private BigDecimal rate;
+    @Column(name="cuota_entrega") private BigDecimal deposit;
+    @Column(name="cuota_interes") private BigDecimal interest;
+
+    public void finance(com.guarani.pos.sale.dto.Financing terms, BigDecimal interest) {
+        installmentCount = terms.count();
+        frequency = terms.frequency();
+        rate = terms.rate();
+        deposit = terms.deposit();
+        this.interest = interest;
+    }
+    public Integer getInstallmentCount() { return installmentCount; }
+    public String getFrequency() { return frequency; }
+    public BigDecimal getRate() { return rate; }
+    public BigDecimal getDeposit() { return deposit; }
+    public BigDecimal getInterest() { return interest; }
 
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)

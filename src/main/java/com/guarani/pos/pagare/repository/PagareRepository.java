@@ -10,7 +10,7 @@ import java.util.Optional;
 
 public interface PagareRepository extends JpaRepository<Pagare, Long> {
 
-    Optional<Pagare> findByCompanyIdAndSaleId(Long companyId, Long saleId);
+    List<Pagare> findByCompanyIdAndSaleIdOrderByFechaVencimientoAsc(Long companyId, Long saleId);
 
     @Query("select coalesce(sum(p.saldo),0) from Pagare p where p.company.id=:company and p.customer.id=:customer and p.estado not in ('ANULADO','PAGADO') and p.saldo>0")
     java.math.BigDecimal outstanding(Long company, Long customer);

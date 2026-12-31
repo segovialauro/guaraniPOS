@@ -226,7 +226,7 @@ public class PagareService {
     }
 
     @Transactional
-    public void finance(Sale sale, String due) {
+    public void finance(Sale sale, String due, com.guarani.pos.sale.dto.Financing terms) {
         var customer = sale.getCustomer();
         if (customer == null || !customer.isActivo()) throw new IllegalArgumentException("Seleccioná un cliente activo.");
         LocalDate date;
@@ -236,17 +236,53 @@ public class PagareService {
             throw new IllegalArgumentException("Indicá el vencimiento del crédito.");
         }
         var company = sale.getCompany().getId();
-        if (sale.getTotal().signum() <= 0 || credit(company,customer.getId()).available().compareTo(sale.getTotal()) < 0)
+        var issued = today();
+        if (date.isBefore(issued) || date.getYear()>9994)
+            throw new IllegalArgumentException("Revisá el primer vencimiento.");
+        var plan = terms == null ? null : terms.calculate(sale.getTotal(),date);
+        var debt = plan==null ? sale.getTotal() : plan.debt();
+        if (debt.signum() <= 0 || credit(company,customer.getId()).available().compareTo(debt) < 0)
             throw new IllegalArgumentException("Crédito no habilitado o disponible insuficiente.");
+        if (plan!=null) {
+            sale.finance(terms,plan.interest());
+            int n = 0;
+            for (var row : plan.installments()) {
+                var description = "Venta " + sale.getNumeroOperacion() + " · Cuota " + (++n) + "/" + terms.count();
+                issue(company,sale.getCreatedBy().getId(),new PagareCreateRequest(customer.getId(),sale.getId(),
+                        issued,row.dueDate(),row.amount(),description),sale);
+            }
+            return;
+        }
         issue(company,sale.getCreatedBy().getId(), new PagareCreateRequest(customer.getId(),sale.getId(),
                 today(),date,sale.getTotal(),"Venta " + sale.getNumeroOperacion()), sale);
+    }
+
+    @Transactional(readOnly=true)
+    public byte[] plan(Long company, Long sale) {
+        var rows = pagareRepository.findByCompanyIdAndSaleIdOrderByFechaVencimientoAsc(company,sale);
+        if (rows.isEmpty() || rows.get(0).getSale().getInstallmentCount()==null
+                || !"CONFIRMADA".equals(rows.get(0).getSale().getEstado()))
+            throw new IllegalArgumentException("No hay plan vigente para esta venta.");
+        return PaymentPlanPdf.render(rows);
     }
 
     @Transactional
     public void reconcile(Sale sale) {
         if (!"CREDITO_CLIENTE".equals(sale.getMetodoPago())) return;
-        var note = pagareRepository.findByCompanyIdAndSaleId(sale.getCompany().getId(),sale.getId())
-                .orElseThrow(() -> new IllegalArgumentException("No se encontró la cuenta de la venta."));
+        var notes = pagareRepository.findByCompanyIdAndSaleIdOrderByFechaVencimientoAsc(sale.getCompany().getId(),sale.getId());
+        if (notes.isEmpty()) throw new IllegalArgumentException("No se encontró la cuenta de la venta.");
+        if (sale.getInstallmentCount()!=null) {
+            if (!"ANULADA".equals(sale.getEstado()))
+                throw new IllegalArgumentException("Las devoluciones de planes en cuotas requieren refinanciación. No se aplicaron cambios.");
+            if (notes.stream().anyMatch(n -> n.getSaldo().compareTo(n.getMonto())!=0))
+                throw new IllegalArgumentException("El plan ya tiene cobros. Se requiere reintegrarlos antes de anular.");
+            for (var n : notes) {
+                n.setEstado("ANULADO");
+                n.setSaldo(BigDecimal.ZERO);
+            }
+            return;
+        }
+        var note = notes.get(0);
         var paid = note.getMonto().subtract(note.getSaldo());
         var net = "ANULADA".equals(sale.getEstado()) ? BigDecimal.ZERO : sale.getTotal();
         if (net.compareTo(paid)<0)
@@ -287,6 +323,7 @@ public class PagareService {
                 pagare.getSaldo().signum()>0 && !"ANULADO".equals(pagare.getEstado())
                         && pagare.getFechaVencimiento().isBefore(today()) ? "VENCIDO" : pagare.getEstado(),
                 pagare.getObservacion(),
+                pagare.getSale()!=null && pagare.getSale().getInstallmentCount()!=null,
                 pagare.getPagos().stream()
                         .map(p -> new PagarePaymentResponse(
                                 p.getId(),

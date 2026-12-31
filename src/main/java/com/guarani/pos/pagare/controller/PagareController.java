@@ -16,6 +16,21 @@ public class PagareController {
 
     private final PagareService pagareService;
 
+    public record Preview(@jakarta.validation.constraints.NotNull @jakarta.validation.constraints.Positive
+                          @jakarta.validation.constraints.Digits(integer=13,fraction=2) java.math.BigDecimal total,
+                          @jakarta.validation.constraints.NotNull java.time.LocalDate first,
+                          @Valid @jakarta.validation.constraints.NotNull com.guarani.pos.sale.dto.Financing terms) {}
+
+    @PostMapping("/simular")
+    public com.guarani.pos.sale.dto.Financing.Plan simulate(@Valid @RequestBody Preview request) {
+        return request.terms().calculate(request.total(),request.first());
+    }
+
+    @GetMapping(value="/plan/{saleId}",produces="application/pdf")
+    public byte[] plan(@PathVariable Long saleId) {
+        return pagareService.plan(SecurityUtils.getCurrentCompanyId(),saleId);
+    }
+
     @GetMapping("/resumen")
     public PagareService.Summary summary() {
         return pagareService.summary(SecurityUtils.getCurrentCompanyId());

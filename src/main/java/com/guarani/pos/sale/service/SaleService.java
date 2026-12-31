@@ -418,6 +418,14 @@ public class SaleService {
             throw new IllegalArgumentException("La suma de cobros debe coincidir exactamente con el total de la venta.");
         }
 
+        var creditLine = credit ? paymentRequests.get(0) : null;
+        var terms = credit ? creditLine.financing() : null;
+        if (terms != null && terms.deposit().signum()>0) {
+            if (terms.deposit().compareTo(total)>=0)
+                throw new IllegalArgumentException("La entrega debe ser menor al total.");
+            paymentRequests = List.of(new SalePaymentRequest(terms.depositMethod(),terms.deposit(),"Entrega inicial"),
+                    new SalePaymentRequest("CREDITO_CLIENTE",total.subtract(terms.deposit()),creditLine.reference()));
+        }
         BigDecimal cashAmount = getPaymentAmount(paymentRequests, "EFECTIVO");
         BigDecimal amountReceived = cashAmount.compareTo(BigDecimal.ZERO) > 0 ? nvl(request.amountReceived()) : null;
         BigDecimal changeDue = BigDecimal.ZERO;
@@ -428,7 +436,7 @@ public class SaleService {
             changeDue = amountReceived.subtract(cashAmount);
         }
 
-        sale.setMetodoPago(paymentRequests.size() > 1 ? "MIXTO" : paymentRequests.get(0).method());
+        sale.setMetodoPago(credit ? "CREDITO_CLIENTE" : paymentRequests.size() > 1 ? "MIXTO" : paymentRequests.get(0).method());
         sale.setMontoRecibido(amountReceived);
         sale.setVuelto(changeDue);
         sale.setSubtotal(subtotalBeforeDiscounts);
@@ -442,7 +450,12 @@ public class SaleService {
             payment.setCashSession(cashSession);
             payment.setMethod(normalizeMethod(paymentRequest.method()));
             payment.setAmount(paymentRequest.amount());
-            payment.setReference(paymentRequest.reference());
+            if (terms != null && "CREDITO_CLIENTE".equals(paymentRequest.method())) {
+                payment.setReference(terms.count() + " cuotas · primer vencimiento " + creditLine.reference()
+                        + " · interés único " + terms.rate().toPlainString() + "%");
+            } else {
+                payment.setReference(paymentRequest.reference());
+            }
             sale.addPayment(payment);
         }
 
@@ -452,7 +465,7 @@ public class SaleService {
         if (credit) {
             if ("ELECTRONICO".equalsIgnoreCase(saved.getFiscalDocumentType()))
                 throw new IllegalArgumentException("La facturación electrónica aún no admite ventas a crédito.");
-            receivables.finance(saved, paymentRequests.get(0).reference());
+            receivables.finance(saved, creditLine.reference(),terms);
         }
         if ("ELECTRONICO".equalsIgnoreCase(saved.getFiscalDocumentType())) {
             BillingConfig config = billingConfigRepository.findFirstByCompany_IdOrderByIdDesc(companyId)
@@ -460,6 +473,7 @@ public class SaleService {
             electronicInvoiceService.createDraftForSale(saved, config);
         }
         salePaymentRepository.flush();
+        if (terms != null && terms.deposit().signum()>0) salePaymentRepository.refreshOpenTotals(cashSession);
         return toResponse(saved);
     }
 
@@ -573,9 +587,12 @@ public class SaleService {
     private List<SalePaymentRequest> normalizePayments(SaleCreateRequest request, BigDecimal total) {
         List<SalePaymentRequest> result = new ArrayList<>();
         if (request.payments() != null && !request.payments().isEmpty()) {
+            if (request.payments().stream().anyMatch(p -> p==null || p.amount()==null ||
+                    (p.financing()!=null && !"CREDITO_CLIENTE".equals(normalizeMethod(p.method())))))
+                throw new IllegalArgumentException("Detalle de financiación inválido.");
             result.addAll(request.payments().stream()
                     .filter(p -> p.amount() != null && p.amount().compareTo(BigDecimal.ZERO) > 0)
-                    .map(p -> new SalePaymentRequest(normalizeMethod(p.method()), p.amount(), trimToNull(p.reference())))
+                    .map(p -> new SalePaymentRequest(normalizeMethod(p.method()), p.amount(), trimToNull(p.reference()), p.financing()))
                     .toList());
         }
 
@@ -1000,7 +1017,9 @@ public class SaleService {
                 String concept = "CREDITO_CLIENTE".equals(payment.method()) ? "Pendiente a crédito" : "Cobro " + labelForMethod(payment.method());
                 document.add(new Paragraph(concept + ": " + formatMoney(payment.amount()), normalFont));
                 if (payment.reference() != null && !payment.reference().isBlank()) {
-                    document.add(new Paragraph(("CREDITO_CLIENTE".equals(payment.method()) ? "Vencimiento: " : "Ref: ") + payment.reference(), normalFont));
+                    String prefix = "CREDITO_CLIENTE".equals(payment.method())
+                            ? (payment.reference().contains("cuotas") ? "Plan: " : "Vencimiento: ") : "Ref: ";
+                    document.add(new Paragraph(prefix + payment.reference(), normalFont));
                 }
             }
             if (ticket.amountReceived() != null) {

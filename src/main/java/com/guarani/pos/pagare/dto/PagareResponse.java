@@ -16,6 +16,7 @@ public record PagareResponse(
         BigDecimal balance,
         String status,
         String observation,
+        boolean installment,
         List<PagarePaymentResponse> payments
 ) {
 }

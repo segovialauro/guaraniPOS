@@ -18,7 +18,7 @@ public interface SalePaymentRepository extends JpaRepository<SalePayment, Long> 
     // Round cumulative shares so even repeated refunds sum exactly to the net sale.
     @Query(value = """
         with paid as (
-            select p.metodo_pago, p.monto, v.total,
+            select p.metodo_pago, p.monto, case when v.cuota_cantidad is not null then v.cuota_entrega else v.total end as total,
                    sum(p.monto) over (partition by p.venta_id order by p.id) as running_paid,
                    sum(p.monto) over (partition by p.venta_id) as paid_total
             from venta_pago p join venta v on v.id = p.venta_id

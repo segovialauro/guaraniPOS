@@ -15,7 +15,7 @@ public record SaleCreateRequest(
         @DecimalMin(value = "0.00", inclusive = true) @Digits(integer = 13, fraction = 2) BigDecimal amountReceived,
         @DecimalMin(value = "0.00", inclusive = true) @Digits(integer = 13, fraction = 2) BigDecimal globalDiscountAmount,
         String observation,
-        @Valid List<SalePaymentRequest> payments,
+        @Valid List<@jakarta.validation.constraints.NotNull SalePaymentRequest> payments,
         @Valid @NotEmpty List<SaleItemRequest> items
 ) {
 }

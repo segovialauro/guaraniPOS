@@ -26,6 +26,53 @@ class SaleFlowTest extends PostgresTestBase {
     @Autowired com.guarani.pos.pagare.service.PagareService debts;
 
     @Test
+    void installmentScheduleAndDepositReconcile() {
+        var first = java.time.LocalDate.now(java.time.ZoneId.of("America/Asuncion")).plusYears(1).withMonth(1).withDayOfMonth(31);
+        var terms = new Financing(amount(5000),"EFECTIVO",3,"MENSUAL",amount(10));
+        var preview = terms.calculate(amount(20001),first);
+        assertThat(preview.installments().get(1).dueDate()).isEqualTo(first.plusMonths(1));
+        assertThat(preview.installments().get(2).dueDate()).isEqualTo(first.plusMonths(2));
+        assertThat(preview.installments().get(2).amount()).isEqualByComparingTo("5501");
+        assertThat(new Financing(amount(0),"EFECTIVO",2,"SEMANAL",amount(0)).calculate(amount(100),first)
+                .installments().get(1).dueDate()).isEqualTo(first.plusDays(7));
+        var customer = db.queryForObject("insert into cliente(empresa_id,nombre) values(1,'Cuotas') returning id",Long.class);
+        var token = new TestingAuthenticationToken("test",null,"ROLE_ADMIN_EMPRESA");
+        token.setDetails(new JwtUserDetails(1L,1L,"principal","shared","SHARED","test","ADMIN_EMPRESA"));
+        SecurityContextHolder.getContext().setAuthentication(token);
+        try {
+            java.util.function.Function<Financing, SaleResponse> create = f -> sales.create(1L,1L,
+                    new SaleCreateRequest(customer,"CREDITO_CLIENTE",amount(6000),null,null,
+                        List.of(new SalePaymentRequest("CREDITO_CLIENTE",amount(20000),first.toString(),f)),
+                        List.of(new SaleItemRequest(1L,amount(2),null))));
+            debts.configure(1L,customer,amount(16000));
+            assertThatThrownBy(() -> create.apply(terms)).hasMessageContaining("Crédito");
+            stock(10);
+            debts.configure(1L,customer,amount(20000));
+            var sale = create.apply(terms);
+            assertThat(cash.getCurrent(1L,1L).expectedCash()).isEqualByComparingTo("10000");
+            assertThat(cash.getCurrent(1L,1L).totalSystem()).isEqualByComparingTo("5000");
+            assertThat(debts.summary(1L).balance()).isEqualByComparingTo("16500");
+            assertThat(debts.plan(1L,sale.id())).startsWith("%PDF".getBytes());
+            assertThatThrownBy(() -> debts.plan(2L,sale.id())).isInstanceOf(IllegalArgumentException.class);
+            assertThatThrownBy(() -> refund(sale.id(),1)).hasMessageContaining("refinanciación");
+            sales.cancel(1L,1L,sale.id(),new SaleCancelRequest("Error"));
+            assertThat(debts.summary(1L).balance()).isZero();
+            assertThat(cash.getCurrent(1L,1L).totalSystem()).isZero();
+            var second = create.apply(new Financing(amount(5000),"TRANSFERENCIA",2,"QUINCENAL",amount(0)));
+            assertThat(cash.getCurrent(1L,1L).transferSystem()).isEqualByComparingTo("5000");
+            assertThat(cash.getCurrent(1L,1L).expectedCash()).isEqualByComparingTo("5000");
+            var notes = debts.findAuditHistory(1L,null,null,null,null).stream().filter(p -> second.id().equals(p.saleId())).toList();
+            assertThat(notes).hasSize(2);
+            assertThat(notes.get(0).dueDate()).isEqualTo(first.plusDays(15));
+            debts.registerPayment(1L,1L,notes.get(1).id(),new com.guarani.pos.pagare.dto.PagarePaymentRequest(amount(500),"EFECTIVO",null));
+            assertThat(debts.summary(1L).balance()).isEqualByComparingTo("14500");
+            assertThatThrownBy(() -> sales.cancel(1L,1L,second.id(),new SaleCancelRequest("Error"))).hasMessageContaining("cobros");
+        } finally {
+            SecurityContextHolder.clearContext();
+        }
+    }
+
+    @Test
     void customerCreditTracksCashOnlyWhenCollected() {
         var customer = db.queryForObject("insert into cliente(empresa_id,nombre) values(1,'Cuenta') returning id",Long.class);
         var today = java.time.LocalDate.now(java.time.ZoneId.of("America/Asuncion"));
