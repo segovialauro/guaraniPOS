@@ -56,6 +56,65 @@ class AccessTest extends PostgresTestBase {
     }
 
     @Test
+    void warehouseReceivesOnlyPendingStockWithoutFinancialAccess() throws Exception {
+        long id = company("warehouse");
+        long other = company("warehouseother");
+        var worker = users.create(id, new UserAdminRequest("701", "Depósito", "Password42", "0186", "DEPOSITO", true));
+        users.create(other, new UserAdminRequest("702", "Otro", "Password42", "0187", "DEPOSITO", true));
+        assertThat(auth.login(new LoginRequest("warehouse", "701", "Password42"), "local").role()).isEqualTo("DEPOSITO");
+        String token = "Bearer " + auth.quickPin(new QuickPinRequest("warehouse", "0186"), "local").token();
+        String foreign = "Bearer " + auth.quickPin(new QuickPinRequest("warehouseother", "0187"), "local").token();
+        products.importFromExcel(id, excel("001"), true);
+        var product = db.queryForObject("select id from producto where empresa_id=?", Long.class, id);
+        var supplier = db.queryForObject("insert into proveedor(empresa_id,name) values (?,'Prueba') returning id", Long.class,id);
+        var order = db.queryForObject("""
+                insert into compra(empresa_id,proveedor_id,creado_por_usuario_id,invoice_number,purchase_date,status,
+                purchase_type,receipt_status,payment_condition) values (?,?,?,'OC-1',current_date,'PENDIENTE',
+                'ORDEN','PENDIENTE','CREDITO') returning id
+                """,Long.class,id,supplier,worker.id());
+        var line = db.queryForObject("""
+                insert into compra_detalle(compra_id,producto_id,product_code,product_name,quantity,cost_price,subtotal)
+                values (?,?,'001','Prueba',4,200,800) returning id
+                """,Long.class,order,product);
+        for (var path : java.util.List.of("ventas", "caja", "config/billing", "compras", "usuarios", "clientes",
+                "comisiones", "productos", "productos/catalogo", "presupuestos/caja", "dashboard")) {
+            http.perform(get("/api/" + path).header("Authorization", token)).andExpect(status().isForbidden());
+        }
+        http.perform(post("/api/inventario/ajustes").header("Authorization", token)).andExpect(status().isForbidden());
+        http.perform(get("/api/inventario/resumen").header("Authorization", token))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.inventoryValue").doesNotHaveJsonPath());
+        http.perform(get("/api/inventario/productos").header("Authorization", token))
+                .andExpect(status().isOk()).andExpect(jsonPath("$[0].costPrice").doesNotHaveJsonPath())
+                .andExpect(jsonPath("$[0].totalValue").doesNotHaveJsonPath())
+                .andExpect(jsonPath("$[0].salePrice").doesNotHaveJsonPath());
+        http.perform(get("/api/deposito/pendientes").header("Authorization", token))
+                .andExpect(status().isOk()).andExpect(jsonPath("$[0].ordered").value(4))
+                .andExpect(jsonPath("$[0].costPrice").doesNotHaveJsonPath());
+        http.perform(get("/api/deposito/pendientes").header("Authorization", foreign))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(0));
+        String url = "/api/deposito/" + order + "/recibir";
+        String body = """
+                {"lineId":%d,"quantity":2,"expectedReceived":0}
+                """.formatted(line);
+        http.perform(post(url).header("Authorization", foreign).contentType("application/json").content(body))
+                .andExpect(status().is4xxClientError());
+        http.perform(post(url).header("Authorization", token).contentType("application/json").content(body))
+                .andExpect(status().isOk());
+        http.perform(post(url).header("Authorization", token).contentType("application/json").content(body))
+                .andExpect(status().is4xxClientError());
+        String rest = body.replace("Received\":0", "Received\":2");
+        http.perform(post(url).header("Authorization", token).contentType("application/json").content(rest.replace("quantity\":2","quantity\":3")))
+                .andExpect(status().is4xxClientError());
+        http.perform(post(url).header("Authorization", token).contentType("application/json").content(rest))
+                .andExpect(status().isOk());
+        http.perform(get("/api/deposito/pendientes").header("Authorization", token))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(0));
+        http.perform(get("/api/inventario/movimientos").header("Authorization", token))
+                .andExpect(status().isOk()).andExpect(jsonPath("$[0].createdByName").value("Depósito"));
+        assertThat(db.queryForObject("select stock_actual from producto where id=?", Double.class,product)).isEqualTo(9.25);
+    }
+
+    @Test
     void sellerCanQuoteButCannotChargeOrSeeCosts() throws Exception {
         long id = company("seller");
         long other = company("sellerother");

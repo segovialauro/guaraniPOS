@@ -2,6 +2,7 @@ package com.guarani.pos.inventory.dto;
 
 import java.math.BigDecimal;
 
+@com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
 public record InventoryItemResponse(
         Long productId,
         String code,

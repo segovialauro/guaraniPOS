@@ -17,7 +17,7 @@ import com.guarani.pos.company.repository.CompanyRepository;
 
 @Service
 public class UserAdminService {
-    static final java.util.Set<String> EMPLOYEE_ROLES = java.util.Set.of("CAJERO", "SUPERVISOR", "VENDEDOR");
+    static final java.util.Set<String> EMPLOYEE_ROLES = java.util.Set.of("CAJERO", "SUPERVISOR", "VENDEDOR", "DEPOSITO");
 
     private final UserRepository userRepository;
     private final CompanyRepository companyRepository;
@@ -115,7 +115,7 @@ public class UserAdminService {
     private String normalizeRole(String roleCode) {
         String normalized = normalizeRequired(roleCode, "El rol es obligatorio.").toUpperCase(Locale.ROOT);
         if (!EMPLOYEE_ROLES.contains(normalized)) {
-            throw new IllegalArgumentException("Elegí Cajero, Supervisor o Vendedor.");
+            throw new IllegalArgumentException("Elegí Cajero, Supervisor, Vendedor o Depósito.");
         }
         return normalized;
     }

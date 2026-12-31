@@ -8,6 +8,7 @@ import static com.guarani.pos.cash.security.CashPermission.CAJA_MOVIMIENTO_EDITA
 import static com.guarani.pos.cash.security.CashPermission.CAJA_REPORTE_DESCARGAR;
 import static com.guarani.pos.cash.security.CashPermission.CAJA_REPORTE_VER;
 import static com.guarani.pos.inventory.security.InventoryPermission.INVENTARIO_AJUSTAR;
+import static com.guarani.pos.inventory.security.InventoryPermission.INVENTARIO_RECIBIR;
 import static com.guarani.pos.inventory.security.InventoryPermission.INVENTARIO_VER;
 import static com.guarani.pos.purchase.security.PurchasePermission.COMPRAS_ANULAR;
 import static com.guarani.pos.purchase.security.PurchasePermission.COMPRAS_EDITAR;
@@ -64,6 +65,7 @@ public class AuthorizationService {
         Set<String> permissions = new LinkedHashSet<>();
 
         switch (role) {
+            case "DEPOSITO" -> permissions.addAll(Set.of(INVENTARIO_VER, INVENTARIO_RECIBIR));
             case "VENDEDOR" -> permissions.addAll(Set.of("CATALOGO_VER", "CLIENTE_VER", "CLIENTE_CREAR",
                     "PRESUPUESTO_CREAR", "PRESUPUESTO_VER_PROPIOS"));
             case "SUPER_ADMIN", "ADMIN_EMPRESA" -> {

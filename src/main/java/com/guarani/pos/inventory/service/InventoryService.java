@@ -80,7 +80,8 @@ public class InventoryService {
                 .toList();
 
         return new InventorySummaryResponse(
-                inventoryValue,
+                authorizationService.hasPermission(companyId, userId, InventoryPermission.INVENTARIO_RECIBIR)
+                        ? null : inventoryValue,
                 totalUnits,
                 products.size(),
                 lowStockItems,
@@ -100,13 +101,14 @@ public class InventoryService {
                 ? productRepository.findByCompanyIdOrderByNombreAsc(companyId)
                 : productRepository.search(companyId, normalizedQuery);
 
+        boolean warehouse = authorizationService.hasPermission(companyId, userId, InventoryPermission.INVENTARIO_RECIBIR);
         return products.stream()
                 .filter(Product::isActivo)
                 .filter(product -> normalizedCategory.isBlank()
                         || (product.getCategoria() != null
                         && product.getCategoria().trim().toUpperCase(Locale.ROOT).equals(normalizedCategory)))
                 .filter(product -> !lowStockOnly || isLowStock(product))
-                .map(this::toItemResponse)
+                .map(product -> toItemResponse(product, warehouse))
                 .toList();
     }
 
@@ -164,7 +166,7 @@ public class InventoryService {
         return toMovementResponse(inventoryMovementRepository.save(movement));
     }
 
-    private InventoryItemResponse toItemResponse(Product product) {
+    private InventoryItemResponse toItemResponse(Product product, boolean warehouse) {
         BigDecimal currentStock = safe(product.getStockActual());
         BigDecimal minimumStock = safe(product.getStockMinimo());
         BigDecimal totalValue = safe(product.getPrecioCosto()).multiply(currentStock);
@@ -175,11 +177,11 @@ public class InventoryService {
                 product.getNombre(),
                 product.getCategoria(),
                 product.getUnidadMedida(),
-                product.getPrecioCosto(),
-                product.getPrecioVenta(),
+                warehouse ? null : product.getPrecioCosto(),
+                warehouse ? null : product.getPrecioVenta(),
                 currentStock,
                 minimumStock,
-                totalValue,
+                warehouse ? null : totalValue,
                 product.getVatType(),
                 isLowStock(product)
         );

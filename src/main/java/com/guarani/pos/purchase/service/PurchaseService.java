@@ -1,5 +1,7 @@
 package com.guarani.pos.purchase.service;
 
+import static com.guarani.pos.inventory.security.InventoryPermission.INVENTARIO_RECIBIR;
+import jakarta.validation.constraints.*;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -294,6 +296,47 @@ public class PurchaseService {
         return toResponse(purchaseRepository.save(purchase));
     }
 
+    public record PendingLine(Long orderId, Long lineId, String number, LocalDate date, String supplier,
+                              String code, String product, String unit, BigDecimal ordered, BigDecimal received) {}
+    public record Receipt(@NotNull Long lineId,
+                          @NotNull @Positive @Digits(integer=13, fraction=2) BigDecimal quantity,
+                          @NotNull @PositiveOrZero @Digits(integer=13, fraction=2) BigDecimal expectedReceived) {}
+
+    @Transactional(readOnly = true)
+    public List<PendingLine> pendingReceipts(Long companyId, Long userId) {
+        authorizationService.checkPermission(companyId, userId, INVENTARIO_RECIBIR);
+        return purchaseRepository.pendingReceipts(companyId).stream().map(d -> {
+            var p = d.getPurchase();
+            return new PendingLine(p.getId(), d.getId(), p.getInvoiceNumber(), p.getPurchaseDate(),
+                    p.getSupplier().getName(), d.getProductCode(), d.getProductName(), d.getProduct().getUnidadMedida(),
+                    d.getQuantity(), d.getReceivedQuantity());
+        }).toList();
+    }
+
+    @Transactional
+    public void receiveLine(Long companyId, Long userId, Long orderId, Receipt receipt) {
+        companyRepository.lockForOperations(companyId);
+        authorizationService.checkPermission(companyId, userId, INVENTARIO_RECIBIR);
+        Purchase purchase = purchaseRepository.findByIdAndCompanyId(orderId, companyId)
+                .orElseThrow(() -> new IllegalArgumentException("Orden no encontrada."));
+        validateReceipt(purchase);
+        PurchaseDetail detail = purchase.getDetails().stream().filter(d -> receipt.lineId().equals(d.getId()))
+                .findFirst().orElseThrow(() -> new IllegalArgumentException("Producto no encontrado en la orden."));
+        if (receipt.expectedReceived().compareTo(nvl(detail.getReceivedQuantity())) != 0) {
+            throw new IllegalArgumentException("Ya se recibió mercadería de esta línea. Actualizá la lista.");
+        }
+        var user = userRepository.findByIdAndCompanyId(userId, companyId).orElseThrow();
+        receiveDetail(purchase, detail, user, receipt.quantity());
+        updateReceiptStatus(purchase);
+    }
+
+    private void validateReceipt(Purchase purchase) {
+        if (!"ORDEN".equals(purchase.getPurchaseType()) || "ANULADA".equals(purchase.getStatus())
+                || !List.of("PENDIENTE", "RECIBIDA_PARCIAL").contains(purchase.getReceiptStatus())) {
+            throw new IllegalArgumentException("La orden ya no admite recepciones. Actualizá la lista.");
+        }
+    }
+
     @Transactional
     public PurchaseResponse receive(Long companyId, Long userId, Long purchaseId, PurchaseReceiveRequest request) {
         companyRepository.lockForOperations(companyId);
@@ -302,9 +345,7 @@ public class PurchaseService {
         Purchase purchase = purchaseRepository.findByIdAndCompanyId(purchaseId, companyId)
                 .orElseThrow(() -> new IllegalArgumentException("Compra no encontrada."));
 
-        if (!"ORDEN".equalsIgnoreCase(purchase.getPurchaseType())) {
-            throw new IllegalArgumentException("Solo las ordenes de compra admiten recepcion parcial.");
-        }
+        validateReceipt(purchase);
 
         if (request.items() == null || request.items().isEmpty()) {
             throw new IllegalArgumentException("Debe indicar al menos un producto a recepcionar.");
@@ -319,33 +360,10 @@ public class PurchaseService {
                     .findFirst()
                     .orElseThrow(() -> new IllegalArgumentException("Producto no encontrado en la orden."));
 
-            BigDecimal pendingQuantity = nvl(detail.getQuantity()).subtract(nvl(detail.getReceivedQuantity()));
-            if (item.quantity().compareTo(pendingQuantity) > 0) {
-                throw new IllegalArgumentException("La recepcion supera la cantidad pendiente de " + detail.getProductName() + ".");
-            }
-
-            Product product = detail.getProduct();
-            BigDecimal previousStock = nvl(product.getStockActual());
-            BigDecimal newStock = previousStock.add(item.quantity());
-            product.setStockActual(newStock);
-            product.setPrecioCosto(detail.getCostPrice());
-            detail.setReceivedQuantity(nvl(detail.getReceivedQuantity()).add(item.quantity()));
-
-            registerInventoryMovement(
-                    purchase.getCompany().getId(),
-                    product,
-                    user,
-                    "COMPRA",
-                    item.quantity(),
-                    previousStock,
-                    newStock,
-                    "Recepcion de orden " + purchase.getInvoiceNumber()
-            );
+            receiveDetail(purchase, detail, user, item.quantity());
         }
 
-        boolean fullyReceived = purchase.getDetails().stream()
-                .allMatch(detail -> nvl(detail.getReceivedQuantity()).compareTo(nvl(detail.getQuantity())) >= 0);
-        purchase.setReceiptStatus(fullyReceived ? "RECIBIDA_TOTAL" : "RECIBIDA_PARCIAL");
+        updateReceiptStatus(purchase);
 
         if (request.observation() != null && !request.observation().isBlank()) {
             String previousObservation = trimToNull(purchase.getObservation());
@@ -354,6 +372,28 @@ public class PurchaseService {
         }
 
         return toResponse(purchaseRepository.save(purchase));
+    }
+
+    private void receiveDetail(Purchase purchase, PurchaseDetail detail, User user, BigDecimal quantity) {
+        Product product = detail.getProduct();
+        BigDecimal received = nvl(detail.getReceivedQuantity()).add(quantity);
+        if (!product.getCompany().getId().equals(purchase.getCompany().getId()) || !product.isActivo()
+                || quantity.signum() <= 0 || quantity.stripTrailingZeros().scale() > 2
+                || received.compareTo(detail.getQuantity()) > 0) {
+            throw new IllegalArgumentException("Revisá el producto y la cantidad pendiente de la orden.");
+        }
+        BigDecimal previous = nvl(product.getStockActual());
+        product.setStockActual(previous.add(quantity));
+        product.setPrecioCosto(detail.getCostPrice());
+        detail.setReceivedQuantity(received);
+        registerInventoryMovement(purchase.getCompany().getId(), product, user, "COMPRA", quantity,
+                previous, product.getStockActual(), "Recepción de orden " + purchase.getInvoiceNumber());
+    }
+
+    private void updateReceiptStatus(Purchase purchase) {
+        boolean complete = purchase.getDetails().stream()
+                .allMatch(d -> nvl(d.getReceivedQuantity()).compareTo(d.getQuantity()) >= 0);
+        purchase.setReceiptStatus(complete ? "RECIBIDA_TOTAL" : "RECIBIDA_PARCIAL");
     }
 
     @Transactional

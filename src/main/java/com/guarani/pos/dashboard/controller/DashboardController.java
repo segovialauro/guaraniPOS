@@ -34,7 +34,7 @@ public class DashboardController {
                 select exists(select 1 from empresa_perfil where empresa_id=e.id),
                        exists(select 1 from producto where empresa_id=e.id and activo),
                        exists(select 1 from usuario where empresa_id=e.id and estado='ACTIVO'
-                              and rol_codigo in ('CAJERO','SUPERVISOR','VENDEDOR')),
+                              and rol_codigo in ('CAJERO','SUPERVISOR','VENDEDOR','DEPOSITO')),
                        exists(select 1 from caja_turno where empresa_id=e.id),
                        exists(select 1 from venta where empresa_id=e.id)
                 from empresa e where e.id=?

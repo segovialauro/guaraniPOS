@@ -13,6 +13,15 @@ public interface PurchaseRepository extends JpaRepository<Purchase, Long> {
 
     List<Purchase> findTop50ByCompanyIdOrderByPurchaseDateDescCreatedAtDesc(Long companyId);
 
+    @Query("""
+            select d from PurchaseDetail d join fetch d.purchase p join fetch p.supplier s join fetch d.product a
+            where p.company.id=:companyId and a.company.id=:companyId and s.company.id=:companyId
+              and p.purchaseType='ORDEN' and p.status <> 'ANULADA'
+              and p.receiptStatus in ('PENDIENTE','RECIBIDA_PARCIAL') and d.receivedQuantity < d.quantity
+            order by p.purchaseDate, p.id, d.id
+            """)
+    List<com.guarani.pos.purchase.model.PurchaseDetail> pendingReceipts(Long companyId);
+
     Optional<Purchase> findByIdAndCompanyId(Long id, Long companyId);
 
     @Query("""

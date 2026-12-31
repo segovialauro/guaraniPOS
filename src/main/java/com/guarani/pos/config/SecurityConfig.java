@@ -49,13 +49,16 @@ public class SecurityConfig {
                         .requestMatchers("/api/config/billing", "/api/config/mi-empresa", "/api/dashboard/setup",
                                 "/api/productos/importar-excel/**", "/api/productos/plantilla-excel",
                                 "/api/usuarios", "/api/usuarios/**").hasAnyRole("ADMIN_EMPRESA", "SUPER_ADMIN")
+                        .requestMatchers(HttpMethod.GET, "/api/auth/me/permissions", "/api/inventario/productos",
+                                "/api/inventario/resumen", "/api/inventario/movimientos").authenticated()
+                        .requestMatchers(HttpMethod.POST, "/api/auth/change-temporary-password").authenticated()
+                        .requestMatchers("/api/deposito/**").hasRole("DEPOSITO")
                         .requestMatchers(HttpMethod.POST, "/api/presupuestos/*/enviar").hasRole("VENDEDOR")
-                        .requestMatchers(HttpMethod.POST, "/api/presupuestos/*/retirar/*").authenticated()
-                        .requestMatchers(HttpMethod.GET, "/api/presupuestos/caja").authenticated()
-                        .requestMatchers(HttpMethod.GET, "/api/auth/me/permissions", "/api/productos/catalogo",
-                                "/api/clientes", "/api/presupuestos", "/api/common/parameters").authenticated()
-                        .requestMatchers(HttpMethod.POST, "/api/auth/change-temporary-password",
-                                "/api/clientes", "/api/presupuestos").authenticated()
+                        .requestMatchers(HttpMethod.POST, "/api/presupuestos/*/retirar/*", "/api/clientes", "/api/presupuestos")
+                                .hasAnyRole("VENDEDOR", "CAJERO", "SUPERVISOR", "ADMIN_EMPRESA", "SUPER_ADMIN")
+                        .requestMatchers(HttpMethod.GET, "/api/presupuestos/caja", "/api/productos/catalogo",
+                                "/api/clientes", "/api/presupuestos", "/api/common/parameters")
+                                .hasAnyRole("VENDEDOR", "CAJERO", "SUPERVISOR", "ADMIN_EMPRESA", "SUPER_ADMIN")
                         .anyRequest().hasAnyRole("CAJERO", "SUPERVISOR", "ADMIN_EMPRESA", "SUPER_ADMIN"));
 
         http.addFilterBefore(jwtAuthenticationFilter, UsernamePasswordAuthenticationFilter.class);
