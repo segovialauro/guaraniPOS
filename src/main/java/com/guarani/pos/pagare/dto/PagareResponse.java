@@ -17,6 +17,7 @@ public record PagareResponse(
         String status,
         String observation,
         boolean installment,
+        Long origin,
         List<PagarePaymentResponse> payments
 ) {
 }

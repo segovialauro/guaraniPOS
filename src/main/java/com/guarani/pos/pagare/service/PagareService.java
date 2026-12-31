@@ -39,14 +39,17 @@ public class PagareService {
     private final UserRepository userRepository;
     private final CashSessionRepository cashSessionRepository;
     private final CashMovementRepository cashMovementRepository;
+    private final org.springframework.jdbc.core.JdbcTemplate db;
 
     public PagareService(PagareRepository pagareRepository,
+                         org.springframework.jdbc.core.JdbcTemplate db,
                          CompanyRepository companyRepository,
                          CustomerRepository customerRepository,
                          UserRepository userRepository,
                          CashSessionRepository cashSessionRepository,
                          CashMovementRepository cashMovementRepository) {
         this.pagareRepository = pagareRepository;
+        this.db = db;
         this.companyRepository = companyRepository;
         this.customerRepository = customerRepository;
         this.userRepository = userRepository;
@@ -91,6 +94,10 @@ public class PagareService {
     }
 
     private PagareResponse issue(Long companyId, Long userId, PagareCreateRequest request, Sale sale) {
+        return issue(companyId,userId,request,sale,null);
+    }
+
+    private PagareResponse issue(Long companyId, Long userId, PagareCreateRequest request, Sale sale, Long origin) {
         if (request.dueDate().isBefore(request.issueDate()))
             throw new IllegalArgumentException("El vencimiento no puede ser anterior a la emisión.");
         Company company = companyRepository.findById(companyId)
@@ -105,6 +112,7 @@ public class PagareService {
         if (!customer.isActivo()) throw new IllegalArgumentException("Cliente inactivo.");
 
         Pagare pagare = new Pagare();
+        pagare.setOrigin(origin);
         pagare.setCompany(company);
         pagare.setCustomer(customer);
         pagare.setSale(sale);
@@ -118,6 +126,19 @@ public class PagareService {
         pagare.setObservacion(request.observation());
 
         return toResponse(pagareRepository.save(pagare));
+    }
+
+    @Transactional
+    public void replaceBalance(Pagare original, Long user, com.guarani.pos.sale.dto.Financing.Plan plan) {
+        var sale = original.getSale();
+        original.setSaldo(BigDecimal.ZERO);
+        original.setEstado("REFINANCIADO");
+        int index = 0;
+        for (var row : plan.installments()) {
+            var label = "Ref. " + original.getNumeroPagare() + " · Cuota " + (++index) + "/" + plan.installments().size();
+            issue(original.getCompany().getId(),user,new PagareCreateRequest(original.getCustomer().getId(),
+                    sale==null ? null : sale.getId(),today(),row.dueDate(),row.amount(),label),sale,original.getId());
+        }
     }
 
     @Transactional
@@ -152,6 +173,10 @@ public class PagareService {
 
         pagare.getPagos().add(pago);
         pagare.setSaldo(pagare.getSaldo().subtract(request.amount()));
+        db.update("""
+                update cobranza_gestion set cierre=case when compromiso_fecha < ? then 'CUMPLIDO TARDE' else 'CUMPLIDO' end
+                where pagare_id=? and cierre is null and compromiso_monto <= saldo - ?
+                """,today(),pagareId,pagare.getSaldo());
 
         registerCashIncomeIfNeeded(
                 companyId,
@@ -259,7 +284,8 @@ public class PagareService {
 
     @Transactional(readOnly=true)
     public byte[] plan(Long company, Long sale) {
-        var rows = pagareRepository.findByCompanyIdAndSaleIdOrderByFechaVencimientoAsc(company,sale);
+        var rows = pagareRepository.findByCompanyIdAndSaleIdOrderByFechaVencimientoAsc(company,sale).stream()
+                .filter(n -> !"REFINANCIADO".equals(n.getEstado())).toList();
         if (rows.isEmpty() || rows.get(0).getSale().getInstallmentCount()==null
                 || !"CONFIRMADA".equals(rows.get(0).getSale().getEstado()))
             throw new IllegalArgumentException("No hay plan vigente para esta venta.");
@@ -271,6 +297,11 @@ public class PagareService {
         if (!"CREDITO_CLIENTE".equals(sale.getMetodoPago())) return;
         var notes = pagareRepository.findByCompanyIdAndSaleIdOrderByFechaVencimientoAsc(sale.getCompany().getId(),sale.getId());
         if (notes.isEmpty()) throw new IllegalArgumentException("No se encontró la cuenta de la venta.");
+        if (notes.stream().anyMatch(n -> n.getOrigin()!=null))
+            throw new IllegalArgumentException("La venta tiene deuda refinanciada. No se puede revertir automáticamente.");
+        for (var n : notes) {
+            db.update("update cobranza_gestion set cierre='REVISAR' where pagare_id=? and compromiso_fecha is not null and cierre is null",n.getId());
+        }
         if (sale.getInstallmentCount()!=null) {
             if (!"ANULADA".equals(sale.getEstado()))
                 throw new IllegalArgumentException("Las devoluciones de planes en cuotas requieren refinanciación. No se aplicaron cambios.");
@@ -324,6 +355,7 @@ public class PagareService {
                         && pagare.getFechaVencimiento().isBefore(today()) ? "VENCIDO" : pagare.getEstado(),
                 pagare.getObservacion(),
                 pagare.getSale()!=null && pagare.getSale().getInstallmentCount()!=null,
+                pagare.getOrigin(),
                 pagare.getPagos().stream()
                         .map(p -> new PagarePaymentResponse(
                                 p.getId(),

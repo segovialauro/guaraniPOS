@@ -14,6 +14,10 @@ import java.util.List;
 @Entity
 @Table(name = "pagare")
 public class Pagare {
+    @Column(name="refinanciado_de")
+    private Long origin;
+    public void setOrigin(Long origin) { this.origin=origin; }
+    public Long getOrigin() { return origin; }
 
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)

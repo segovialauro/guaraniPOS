@@ -56,6 +56,53 @@ class AccessTest extends PostgresTestBase {
     }
 
     @Test
+    void collectionPromisesFollowRealPaymentsAndRefinanceOnlyOutstanding() throws Exception {
+        long id = company("cobranza");
+        company("ajena");
+        String admin = countAdmin("cobranza");
+        String other = countAdmin("ajena");
+        cashier(id);
+        String clerk = token("cobranza");
+        var client = db.queryForObject("insert into cliente(empresa_id,nombre) values (?,'Ana') returning id",Long.class,id);
+        var note = db.queryForObject("""
+                insert into pagare(empresa_id,cliente_id,numero_pagare,fecha_emision,fecha_vencimiento,monto,saldo,estado)
+                values (?,?,'A',current_date-20,current_date-10,100,100,'PENDIENTE') returning id
+                """,Long.class,id,client);
+        String path = "/api/cobranzas/"+note;
+        var date = java.time.LocalDate.now().plusDays(10);
+        String promise = """
+                {"type":"COMPROMISO","detail":"Llamada","date":"%s","amount":40,"expectedBalance":100}
+                """.formatted(date);
+        http.perform(post(path).header("Authorization",other).contentType("application/json").content(promise))
+                .andExpect(status().is4xxClientError());
+        http.perform(post(path).header("Authorization",clerk).contentType("application/json").content(promise))
+                .andExpect(status().isOk());
+        http.perform(get("/api/cobranzas").header("Authorization",other)).andExpect(jsonPath("$").isEmpty());
+        for (int n=1; n<=2; n++) {
+            http.perform(post("/api/pagares/"+note+"/payments").header("Authorization",clerk).contentType("application/json")
+                    .content("{\"amount\":20,\"paymentMethod\":\"TRANSFERENCIA\"}")).andExpect(status().isOk());
+            var result = http.perform(get("/api/cobranzas").header("Authorization",admin)).andExpect(status().isOk());
+            if (n==1) result.andExpect(jsonPath("$[0].closed").isEmpty());
+            else result.andExpect(jsonPath("$[0].closed").value("CUMPLIDO"));
+        }
+        String body = """
+                {"count":3,"frequency":"MENSUAL","first":"%s","reason":"Nuevo acuerdo","expectedBalance":60}
+                """.formatted(date);
+        String url = path+"/refinanciar";
+        http.perform(post(url).header("Authorization",clerk).contentType("application/json").content(body))
+                .andExpect(status().isForbidden());
+        http.perform(post(url).header("Authorization",admin).contentType("application/json").content(body))
+                .andExpect(status().isOk());
+        http.perform(post(url).header("Authorization",admin).contentType("application/json").content(body))
+                .andExpect(status().is4xxClientError());
+        http.perform(get("/api/pagares/resumen").header("Authorization",admin))
+                .andExpect(jsonPath("$.balance").value(60)).andExpect(jsonPath("$.overdue").value(0));
+        http.perform(get("/api/pagares/auditoria?status=REFINANCIADO").header("Authorization",admin))
+                .andExpect(jsonPath("$[0].payments.length()").value(2));
+        assertThat(db.queryForObject("select count(*) from pagare where refinanciado_de=?",Integer.class,note)).isEqualTo(3);
+    }
+
+    @Test
     void onlyOwningAdminSetsLimitsAndOverdueIncludesOlderNotes() throws Exception {
         long company = company("cartera");
         company("carteraotra");

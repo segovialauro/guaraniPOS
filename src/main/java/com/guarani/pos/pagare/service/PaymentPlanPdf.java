@@ -32,7 +32,9 @@ final class PaymentPlanPdf {
         doc.add(new Paragraph("Capital: Gs. " + money(sale.getTotal().subtract(sale.getDeposit()))
                 + "    Interés único: " + sale.getRate() + "% (Gs. " + money(sale.getInterest()) + ")"));
         doc.add(new Paragraph("Total con entrega: Gs. " + money(sale.getTotal().add(sale.getInterest()))
-                + "    Frecuencia: " + sale.getFrequency()));
+                + "    Frecuencia original: " + sale.getFrequency()));
+        if (rows.stream().anyMatch(n -> n.getOrigin()!=null))
+            doc.add(new Paragraph("Calendario actualizado por refinanciación sin interés adicional."));
         var table = new PdfPTable(new float[]{1,3,2,2,2,2});
         table.setWidthPercentage(100);
         table.setSpacingBefore(18);
