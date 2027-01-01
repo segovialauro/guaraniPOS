@@ -23,6 +23,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 
+import com.guarani.pos.audit.AdminAlerts.Rule;
 import com.guarani.pos.audit.ActionLog;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -478,8 +479,9 @@ public class SaleService {
         }
         salePaymentRepository.flush();
         if (terms != null && terms.deposit().signum()>0) salePaymentRepository.refreshOpenTotals(cashSession);
-        audit.record(companyId, userId, "Venta registrada", saved.getNumeroOperacion(), null,
+        long action = audit.record(companyId, userId, "Venta registrada", saved.getNumeroOperacion(), null,
                 "Total: " + saved.getTotal(), null);
+        audit.check(companyId, userId, action, Rule.DESCUENTO, discountTotal, subtotalBeforeDiscounts);
         return toResponse(saved);
     }
 
@@ -515,8 +517,9 @@ public class SaleService {
                     "Reposicion por anulacion de venta " + sale.getNumeroOperacion());
         }
 
-        audit.record(companyId, userId, "Venta anulada", sale.getNumeroOperacion(),
+        long action = audit.record(companyId, userId, "Venta anulada", sale.getNumeroOperacion(),
                 "Confirmada: " + sale.getTotal(), "Anulada: 0", request.reason());
+        audit.check(companyId, userId, action, Rule.ANULACIONES, BigDecimal.ONE, null);
         sale.setEstado("ANULADA");
         refreshAfterReversal(sale);
         sale.setCancellationReason(trimToNull(request.reason()));

@@ -9,6 +9,7 @@ import com.guarani.pos.product.model.Product;
 import com.guarani.pos.product.repository.ProductRepository;
 import org.apache.poi.ss.usermodel.*;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
+import com.guarani.pos.audit.AdminAlerts.Rule;
 import com.guarani.pos.audit.ActionLog;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -108,6 +109,7 @@ public class ProductService {
         validateUniqueBarcode(companyId, trimToNull(request.codigoBarras()), id);
 
         String before = prices(product);
+        var oldPrice = product.getPrecioVenta();
         boolean active = product.isActivo();
         apply(product, request);
 
@@ -116,8 +118,12 @@ public class ProductService {
         }
 
         if (!before.equals(prices(product))) {
-            audit.record(companyId, SecurityUtils.getCurrentUserId(), "Cambio de precio", ref(product),
+            long userId = SecurityUtils.getCurrentUserId();
+            long action = audit.record(companyId, userId, "Cambio de precio", ref(product),
                     before, prices(product), null);
+            if (oldPrice != null && product.getPrecioVenta() != null) {
+                audit.check(companyId, userId, action, Rule.PRECIO, product.getPrecioVenta().subtract(oldPrice), oldPrice);
+            }
         }
         logStatus(product, companyId, active);
         return toResponse(productRepository.save(product));

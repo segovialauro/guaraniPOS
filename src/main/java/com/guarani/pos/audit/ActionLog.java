@@ -9,20 +9,30 @@ import org.springframework.transaction.annotation.Transactional;
 public class ActionLog {
     private final JdbcTemplate db;
 
-    public ActionLog(JdbcTemplate db) {
+    private final AdminAlerts alerts;
+
+    public ActionLog(JdbcTemplate db, AdminAlerts alerts) {
         this.db = db;
+        this.alerts = alerts;
     }
 
     // Never commit an audit entry separately from the business operation.
     @Transactional(propagation = Propagation.MANDATORY)
-    public void record(long company, long user, String action, String reference,
+    public long record(long company, long user, String action, String reference,
                        String before, String after, String reason) {
-        int written = db.update("""
+        var ids = db.queryForList("""
                 insert into auditoria_accion (empresa_id, usuario_id, nombre, rol, accion, referencia,
                                               anterior, posterior, motivo)
                 select empresa_id, id, nombre_completo, rol_codigo, ?, ?, ?, ?, ?
-                from usuario where empresa_id = ? and id = ?
-                """, action, reference, before, after, reason, company, user);
-        if (written != 1) throw new IllegalStateException("No se pudo identificar al responsable de la operación.");
+                from usuario where empresa_id = ? and id = ? returning id
+                """, Long.class, action, reference, before, after, reason, company, user);
+        if (ids.isEmpty()) throw new IllegalStateException("No se pudo identificar al responsable de la operación.");
+        return ids.get(0);
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void check(long company, long user, long id, AdminAlerts.Rule rule,
+                      java.math.BigDecimal delta, java.math.BigDecimal base) {
+        alerts.evaluate(company,user,id,rule,delta,base);
     }
 }

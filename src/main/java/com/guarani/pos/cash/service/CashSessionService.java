@@ -10,6 +10,7 @@ import java.time.format.DateTimeFormatter;
 import java.util.List;
 import java.util.Locale;
 
+import com.guarani.pos.audit.AdminAlerts.Rule;
 import com.guarani.pos.audit.ActionLog;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -147,9 +148,10 @@ public class CashSessionService {
 			cash.setObservacion(request.observation());
 		}
 
-		audit.record(companyId, userId, "Cierre de caja", "Turno #" + cash.getId(),
+		long action = audit.record(companyId, userId, "Cierre de caja", "Turno #" + cash.getId(),
 		        "Esperado: " + expectedCash, "Contado: " + cash.getCashCounted() + " · Diferencia: " + difference,
 		        request.observation());
+		audit.check(companyId, userId, action, Rule.DIFERENCIA, difference, null);
 		return toResponse(cashSessionRepository.save(cash));
 	}
 
@@ -364,7 +366,9 @@ public class CashSessionService {
 		movement.setStatus(CashMovementStatus.ACTIVO);
 
 		cashMovementRepository.save(movement);
-		audit.record(companyId, userId, "Movimiento de caja", movementRef(movement), null, describe(movement), null);
+		long action = audit.record(companyId, userId, "Movimiento de caja", movementRef(movement), null, describe(movement), null);
+		if (movement.getType() == CashMovementType.RETIRO)
+			audit.check(companyId, userId, action, Rule.RETIRO, movement.getAmount(), null);
 		return toMovementResponse(movement);
 	}
 
@@ -390,13 +394,17 @@ public class CashSessionService {
 				.orElseThrow(() -> new IllegalArgumentException("Usuario no encontrado."));
 
 		String before = describe(movement);
+		boolean changedWithdrawal = request.type() == CashMovementType.RETIRO &&
+				(movement.getType() != request.type() || movement.getAmount().compareTo(request.amount()) != 0);
 		movement.setType(request.type());
 		movement.setAmount(request.amount());
 		movement.setDescription(request.description());
 		movement.setUpdatedAt(LocalDateTime.now());
 		movement.setUpdatedBy(user);
 
-		audit.record(companyId, userId, "Movimiento editado", movementRef(movement), before, describe(movement), null);
+		long action = audit.record(companyId, userId, "Movimiento editado", movementRef(movement), before, describe(movement), null);
+		if (changedWithdrawal)
+			audit.check(companyId, userId, action, Rule.RETIRO, movement.getAmount(), null);
 		return toMovementResponse(cashMovementRepository.save(movement));
 	}
 

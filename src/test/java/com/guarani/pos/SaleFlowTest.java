@@ -262,6 +262,7 @@ class SaleFlowTest extends PostgresTestBase {
     @BeforeEach
     void setup() {
         assertThat(db.queryForObject("select current_schema()", String.class)).isEqualTo(SCHEMA);
+        db.execute("truncate auditoria_accion, alerta_config cascade");
         db.execute("truncate venta, caja_turno, producto cascade");
         db.update("insert into producto(id,empresa_id,codigo,nombre,precio_venta,stock_actual) values (1,1,'A','Test',10000,10)");
         cash.open(1L, 1L, new CashOpenRequest(amount(5000), null));
@@ -357,7 +358,26 @@ class SaleFlowTest extends PostgresTestBase {
     }
 
     @Test
+    void alertThresholdsUseRealOperationsAndIgnoreDescriptionEdits() {
+        db.update("insert into alerta_config values (1,20,2,500,1000,20)");
+        var first = sell(1,1,8001,0);
+        sales.cancel(1L,1L,first.id(),new SaleCancelRequest("Error"));
+        assertThat(db.queryForObject("select count(*) from alerta_admin",Integer.class)).isZero();
+        var second = sell(1,1,8000,0);
+        sales.cancel(1L,1L,second.id(),new SaleCancelRequest("Error"));
+        var m = cash.registerMovement(1L,1L,new CashMovementRequest(CashMovementType.RETIRO,amount(900),"Test"));
+        cash.updateMovement(1L,1L,m.id(),new CashMovementUpdateRequest(CashMovementType.RETIRO,amount(1000),"Test"));
+        cash.updateMovement(1L,1L,m.id(),new CashMovementUpdateRequest(CashMovementType.RETIRO,amount(1000),"Nota"));
+        cash.close(1L,1L,new CashCloseRequest(amount(3500),"Faltante"));
+        assertThat(db.queryForList("select tipo from alerta_admin order by accion_id",String.class))
+                .containsExactly("DESCUENTO","ANULACIONES","RETIRO","DIFERENCIA");
+        assertThat(db.queryForObject("select valor from alerta_admin where tipo='DIFERENCIA'",BigDecimal.class))
+                .isEqualByComparingTo("-500");
+    }
+
+    @Test
     void auditCapturesPriceAndRollsBackWithProduct() {
+        db.update("insert into alerta_config values (1,20,2,500,1000,20)");
         var auth = new TestingAuthenticationToken("test", null, "ROLE_ADMIN_EMPRESA");
         auth.setDetails(new JwtUserDetails(1L,1L,"principal","shared","SHARED","test","ADMIN_EMPRESA"));
         SecurityContextHolder.getContext().setAuthentication(auth);
@@ -372,7 +392,10 @@ class SaleFlowTest extends PostgresTestBase {
                 tx.setRollbackOnly();
             });
             assertThat(db.queryForObject(query,Integer.class)).isEqualTo(count);
+            assertThat(db.queryForObject("select count(*) from alerta_admin",Integer.class)).isZero();
             products.update(1L,1L,change);
+            assertThat(db.queryForObject("select valor from alerta_admin where tipo='PRECIO'",BigDecimal.class))
+                    .isEqualByComparingTo("20");
             var row = db.queryForMap("select * from auditoria_accion where accion='Cambio de precio' order by id desc limit 1");
             assertThat(row.get("usuario_id")).isEqualTo(1L);
             assertThat(row.get("anterior").toString()).contains("Venta: 10000");

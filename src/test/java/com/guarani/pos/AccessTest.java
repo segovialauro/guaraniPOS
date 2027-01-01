@@ -56,6 +56,43 @@ class AccessTest extends PostgresTestBase {
     }
 
     @Test
+    void onlyAdminsCanConfigureAndReviewTheirOwnAlerts() throws Exception {
+        long id = company("avisos");
+        company("otrosavisos");
+        String owner = countAdmin("avisos");
+        String other = countAdmin("otrosavisos");
+        cashier(id);
+        String clerk = token("avisos");
+        String path = "/api/auditoria/alertas";
+        String config = """
+                {"discount":30,"cancellations":2,"difference":100,"withdrawal":700,"price":10}
+                """;
+        http.perform(get(path).header("Authorization",clerk)).andExpect(status().isForbidden());
+        http.perform(put(path+"/limites").header("Authorization",clerk).contentType("application/json").content(config))
+                .andExpect(status().isForbidden());
+        http.perform(put(path+"/limites").header("Authorization",owner).contentType("application/json")
+                .content(config.replace("30","101"))).andExpect(status().is4xxClientError());
+        http.perform(put(path+"/limites").header("Authorization",owner).contentType("application/json").content(config))
+                .andExpect(status().isOk());
+        http.perform(get(path+"/limites").header("Authorization",other)).andExpect(jsonPath("$.discount").value(20));
+        Long key = db.queryForObject("""
+                insert into auditoria_accion(empresa_id,usuario_id,nombre,rol,accion,referencia,posterior)
+                values (?,?,'Ana','CAJERO','Movimiento de caja','Turno #5','Retiro: 700') returning id
+                """,Long.class,id,adminId(id));
+        db.update("insert into alerta_admin(accion_id,empresa_id,tipo,valor,umbral) values (?,?,'RETIRO',700,700)",key,id);
+        http.perform(get(path).header("Authorization",other)).andExpect(jsonPath("$.items").isEmpty());
+        String review = path+"/"+key+"/revisar";
+        http.perform(post(review).header("Authorization",other)).andExpect(status().is4xxClientError());
+        http.perform(post(review).header("Authorization",clerk)).andExpect(status().isForbidden());
+        http.perform(get(path+"/pendientes").header("Authorization",owner)).andExpect(content().string("1"));
+        http.perform(post(review).header("Authorization",owner)).andExpect(status().isOk());
+        http.perform(post(review).header("Authorization",owner)).andExpect(status().is4xxClientError());
+        http.perform(get(path).header("Authorization",owner)).andExpect(jsonPath("$.items").isEmpty());
+        http.perform(get(path+"?reviewed=true").header("Authorization",owner))
+                .andExpect(jsonPath("$.items[0].reviewer").isNotEmpty());
+    }
+
+    @Test
     void auditIsPrivateToCompanyAdmins() throws Exception {
         long id = company("auditor");
         company("ajenaa");
