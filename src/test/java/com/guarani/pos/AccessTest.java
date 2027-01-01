@@ -56,6 +56,50 @@ class AccessTest extends PostgresTestBase {
     }
 
     @Test
+    void operationalNotificationsUseCurrentBalancesAndLocalDates() throws Exception {
+        long id = company("avisosops");
+        company("otrosops");
+        String owner = countAdmin("avisosops");
+        String other = countAdmin("otrosops");
+        cashier(id);
+        String clerk = token("avisosops");
+        String path = "/api/auditoria/notificaciones";
+        var today = LocalDate.now(java.time.ZoneId.of("America/Asuncion"));
+        db.update("update empresa set licencia_vencimiento=? where id=?",today.plusDays(30),id);
+        db.update("update suscripcion_empresa set status='ACTIVE',end_date=? where company_id=?",today.plusDays(31),id);
+        db.update("delete from configuracion_facturacion where empresa_id=?",id);
+        db.update("insert into configuracion_facturacion(empresa_id,document_type,timbrado_validity) values (?,'FISCAL_PRINTER',?)",
+                id,today.minusDays(1).toString());
+        db.update("""
+                insert into producto(empresa_id,codigo,nombre,precio_venta,stock_actual,stock_minimo,activo)
+                values (?,'A','Agotado',100,0,0,true),(?,'B','Bajo',100,5,5,true),(?,'C','Inactivo',100,0,1,false)
+                """,id,id,id);
+        var client = db.queryForObject("insert into cliente(empresa_id,nombre) values (?,'Ana') returning id",Long.class,id);
+        for (int day : new int[]{-1,0,7,8}) {
+            db.update("""
+                    insert into pagare(empresa_id,cliente_id,numero_pagare,fecha_emision,fecha_vencimiento,monto,saldo,estado)
+                    values (?,?,?,?,?,100,40,'PARCIAL')
+                    """,id,client,"P"+day,today.minusDays(10),today.plusDays(day));
+        }
+        http.perform(get(path).header("Authorization",clerk)).andExpect(status().isForbidden());
+        http.perform(get(path+"/COBROS").header("Authorization",clerk)).andExpect(status().isForbidden());
+        http.perform(get(path+"/COBROS").header("Authorization",other)).andExpect(jsonPath("$.items").isEmpty());
+        http.perform(get(path+"/STOCK").header("Authorization",owner))
+                .andExpect(jsonPath("$.items.length()").value(2)).andExpect(jsonPath("$.items[0].kind").value("AGOTADO"));
+        http.perform(get(path).header("Authorization",owner)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.groups[?(@.kind=='COBRO_PROXIMO')].amount").value(org.hamcrest.Matchers.contains(80.0)))
+                .andExpect(jsonPath("$.groups[?(@.kind=='LICENCIA')]").isNotEmpty())
+                .andExpect(jsonPath("$.groups[?(@.kind=='TIMBRADO')]").isNotEmpty());
+        http.perform(get(path+"/COBROS").header("Authorization",owner))
+                .andExpect(jsonPath("$.items.length()").value(3)).andExpect(jsonPath("$.items[0].kind").value("COBRO_VENCIDO"));
+        db.update("update pagare set saldo=0, estado='PAGADO' where empresa_id=?",id);
+        db.update("update producto set stock_actual=10 where empresa_id=?",id);
+        db.update("update configuracion_facturacion set document_type='INTERNO' where empresa_id=?",id);
+        db.update("update empresa set licencia_vencimiento=? where id=?",today.plusDays(31),id);
+        http.perform(get(path).header("Authorization",owner)).andExpect(jsonPath("$.groups").isEmpty());
+    }
+
+    @Test
     void onlyAdminsCanConfigureAndReviewTheirOwnAlerts() throws Exception {
         long id = company("avisos");
         company("otrosavisos");
@@ -242,6 +286,10 @@ class AccessTest extends PostgresTestBase {
                     """,id,supplier,"FC"+day,today.minusDays(2),day==99 ? null : today.plusDays(day),id);
         }
         String summary = "/api/compras/resumen";
+        http.perform(get("/api/auditoria/notificaciones/PAGOS").header("Authorization",admin))
+                .andExpect(jsonPath("$.items.length()").value(4))
+                .andExpect(jsonPath("$.items[0].kind").value("PAGO_VENCIDO"))
+                .andExpect(jsonPath("$.items[3].kind").value("PAGO_SIN_FECHA"));
         http.perform(get(summary).header("Authorization",other)).andExpect(jsonPath("$.payableTotal").value(0));
         http.perform(get(summary).header("Authorization",token("cuentas"))).andExpect(status().isForbidden());
         http.perform(get(summary).header("Authorization",admin)).andExpect(jsonPath("$.overdue").value(100))
