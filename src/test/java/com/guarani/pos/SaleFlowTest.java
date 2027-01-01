@@ -357,6 +357,34 @@ class SaleFlowTest extends PostgresTestBase {
     }
 
     @Test
+    void auditCapturesPriceAndRollsBackWithProduct() {
+        var auth = new TestingAuthenticationToken("test", null, "ROLE_ADMIN_EMPRESA");
+        auth.setDetails(new JwtUserDetails(1L,1L,"principal","shared","SHARED","test","ADMIN_EMPRESA"));
+        SecurityContextHolder.getContext().setAuthentication(auth);
+        try {
+            var change = new ProductRequest("A", "Test", null, null, amount(0), amount(12000),
+                    null, null, amount(10), amount(0), "UNIDAD", "IVA_10", null, true);
+            String query = "select count(*) from auditoria_accion where empresa_id=1 and accion='Cambio de precio'";
+            int count = db.queryForObject(query,Integer.class);
+            new org.springframework.transaction.support.TransactionTemplate(transactions).executeWithoutResult(tx -> {
+                products.update(1L,1L,change);
+                assertThat(db.queryForObject(query,Integer.class)).isEqualTo(count+1);
+                tx.setRollbackOnly();
+            });
+            assertThat(db.queryForObject(query,Integer.class)).isEqualTo(count);
+            products.update(1L,1L,change);
+            var row = db.queryForMap("select * from auditoria_accion where accion='Cambio de precio' order by id desc limit 1");
+            assertThat(row.get("usuario_id")).isEqualTo(1L);
+            assertThat(row.get("anterior").toString()).contains("Venta: 10000");
+            assertThat(row.get("posterior").toString()).contains("Venta: 12000");
+        } finally {
+            SecurityContextHolder.clearContext();
+        }
+    }
+
+    @Autowired org.springframework.transaction.PlatformTransactionManager transactions;
+
+    @Test
     void productEditionCannotRestoreOldStock() {
         sell(1, 2, 20000, 0);
         products.update(1L, 1L, new ProductRequest("A", "Edited", null, null, amount(0), amount(10000),

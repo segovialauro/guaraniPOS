@@ -9,6 +9,7 @@ import com.guarani.pos.product.model.Product;
 import com.guarani.pos.product.repository.ProductRepository;
 import org.apache.poi.ss.usermodel.*;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
+import com.guarani.pos.audit.ActionLog;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
@@ -22,11 +23,13 @@ import java.util.Locale;
 import java.util.Set;
 import java.util.TreeSet;
 import jakarta.validation.Validator;
+import com.guarani.pos.security.SecurityUtils;
 import org.springframework.jdbc.core.JdbcTemplate;
 import com.guarani.pos.product.dto.ProductImportResponse.Item;
 
 @Service
 public class ProductService {
+    private final ActionLog audit;
     private static final String[] COLUMNS = {"codigo", "nombre", "descripcion", "categoria", "precioCosto",
             "precioVenta", "precioVentaMayorista", "cantidadMayoristaMinima", "stockActual", "stockMinimo",
             "unidadMedida", "vatType", "codigoBarras", "activo"};
@@ -36,8 +39,9 @@ public class ProductService {
     private final ProductRepository productRepository;
     private final CompanyRepository companyRepository;
 
-    public ProductService(ProductRepository productRepository,
+    public ProductService(ActionLog audit, ProductRepository productRepository,
                           CompanyRepository companyRepository, Validator validator, JdbcTemplate db) {
+        this.audit = audit;
         this.db = db;
         this.validator = validator;
         this.productRepository = productRepository;
@@ -103,12 +107,19 @@ public class ProductService {
 
         validateUniqueBarcode(companyId, trimToNull(request.codigoBarras()), id);
 
+        String before = prices(product);
+        boolean active = product.isActivo();
         apply(product, request);
 
         if (product.getQrContenido() == null || product.getQrContenido().isBlank()) {
             product.setQrContenido("http://localhost:4200/productos/" + product.getId() + "/qr-view");
         }
 
+        if (!before.equals(prices(product))) {
+            audit.record(companyId, SecurityUtils.getCurrentUserId(), "Cambio de precio", ref(product),
+                    before, prices(product), null);
+        }
+        logStatus(product, companyId, active);
         return toResponse(productRepository.save(product));
     }
 
@@ -126,7 +137,9 @@ public class ProductService {
         companyRepository.lockForOperations(companyId);
         Product product = productRepository.findByIdAndCompanyId(id, companyId)
                 .orElseThrow(() -> new IllegalArgumentException("Producto no encontrado."));
+        boolean previous = product.isActivo();
         product.setActivo(active);
+        logStatus(product, companyId, previous);
         productRepository.save(product);
     }
 
@@ -186,7 +199,7 @@ public class ProductService {
     }
 
     @Transactional
-    public ProductImportResponse importFromExcel(Long companyId, MultipartFile file, boolean confirm) {
+    public ProductImportResponse importFromExcel(Long companyId, Long userId, MultipartFile file, boolean confirm) {
         if (file == null || file.isEmpty() || file.getSize() > 1024 * 1024) {
             throw new IllegalArgumentException("Seleccioná un Excel de hasta 1 MB.");
         }
@@ -241,6 +254,8 @@ public class ProductService {
             ps.setString(14, p.codigoBarras());
             ps.setBoolean(15, p.activo());
         });
+        audit.record(companyId, userId, "Importación de productos", "Excel",
+                null, "Productos: " + rows.size(), null);
         return new ProductImportResponse(rows.size(), List.of(), "Productos importados: " + rows.size() + ".");
     }
 
@@ -292,6 +307,26 @@ public class ProductService {
             throw ex;
         } catch (IOException | RuntimeException ex) {
             throw new IllegalArgumentException("No se pudo abrir el archivo. Usá una plantilla Excel sin contraseña.", ex);
+        }
+    }
+
+    private static String ref(Product product) {
+        return product.getCodigo() + " · " + product.getNombre() + " (#" + product.getId() + ")";
+    }
+
+    private static String price(java.math.BigDecimal value) {
+        return value == null ? "Sin definir" : value.stripTrailingZeros().toPlainString();
+    }
+
+    private static String prices(Product product) {
+        return "Venta: " + price(product.getPrecioVenta()) + " · Costo: " + price(product.getPrecioCosto())
+                + " · Mayorista: " + price(product.getPrecioVentaMayorista());
+    }
+
+    private void logStatus(Product product, Long companyId, boolean previous) {
+        if (product.isActivo() != previous) {
+            audit.record(companyId, SecurityUtils.getCurrentUserId(), "Estado de producto", ref(product),
+                    previous ? "Activo" : "Inactivo", previous ? "Inactivo" : "Activo", null);
         }
     }
 

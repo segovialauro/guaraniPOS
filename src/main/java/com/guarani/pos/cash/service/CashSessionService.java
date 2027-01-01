@@ -10,6 +10,7 @@ import java.time.format.DateTimeFormatter;
 import java.util.List;
 import java.util.Locale;
 
+import com.guarani.pos.audit.ActionLog;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -45,6 +46,7 @@ import com.lowagie.text.pdf.PdfWriter;
 
 @Service
 public class CashSessionService {
+    private final ActionLog audit;
 
 	private final CashSessionRepository cashSessionRepository;
 	private final CompanyRepository companyRepository;
@@ -54,10 +56,11 @@ public class CashSessionService {
 	private final AuthorizationService authorizationService;
 	private final SubscriptionAccessService subscriptionAccessService;
 
-	public CashSessionService(CashSessionRepository cashSessionRepository, CompanyRepository companyRepository,
+	public CashSessionService(ActionLog audit, CashSessionRepository cashSessionRepository, CompanyRepository companyRepository,
 			UserRepository userRepository, SalePaymentRepository salePaymentRepository,
 			CashMovementRepository cashMovementRepository, AuthorizationService authorizationService,
 			SubscriptionAccessService subscriptionAccessService) {
+		this.audit = audit;
 		this.cashSessionRepository = cashSessionRepository;
 		this.companyRepository = companyRepository;
 		this.userRepository = userRepository;
@@ -65,6 +68,14 @@ public class CashSessionService {
 		this.cashMovementRepository = cashMovementRepository;
 		this.authorizationService = authorizationService;
 		this.subscriptionAccessService = subscriptionAccessService;
+	}
+
+	private String movementRef(CashMovement m) {
+	    return "Turno #" + m.getCashSession().getId() + " · Movimiento #" + m.getId();
+	}
+
+	private String describe(CashMovement m) {
+	    return m.getType() + ": " + m.getAmount() + (m.getDescription() == null ? "" : " · " + m.getDescription());
 	}
 
 	@Transactional(readOnly = true)
@@ -101,7 +112,10 @@ public class CashSessionService {
 		cash.setEstado("ABIERTA");
 		cash.setObservacion(request.observation());
 
-		return toResponse(cashSessionRepository.save(cash));
+		cashSessionRepository.save(cash);
+		audit.record(companyId, userId, "Apertura de caja", "Turno #" + cash.getId(), null,
+		        "Apertura: " + cash.getOpeningAmount(), cash.getObservacion());
+		return toResponse(cash);
 	}
 
 	@Transactional
@@ -133,6 +147,9 @@ public class CashSessionService {
 			cash.setObservacion(request.observation());
 		}
 
+		audit.record(companyId, userId, "Cierre de caja", "Turno #" + cash.getId(),
+		        "Esperado: " + expectedCash, "Contado: " + cash.getCashCounted() + " · Diferencia: " + difference,
+		        request.observation());
 		return toResponse(cashSessionRepository.save(cash));
 	}
 
@@ -346,7 +363,9 @@ public class CashSessionService {
 		movement.setDescription(request.description());
 		movement.setStatus(CashMovementStatus.ACTIVO);
 
-		return toMovementResponse(cashMovementRepository.save(movement));
+		cashMovementRepository.save(movement);
+		audit.record(companyId, userId, "Movimiento de caja", movementRef(movement), null, describe(movement), null);
+		return toMovementResponse(movement);
 	}
 
 	@Transactional
@@ -370,12 +389,14 @@ public class CashSessionService {
 		User user = userRepository.findByIdAndCompanyId(userId, companyId)
 				.orElseThrow(() -> new IllegalArgumentException("Usuario no encontrado."));
 
+		String before = describe(movement);
 		movement.setType(request.type());
 		movement.setAmount(request.amount());
 		movement.setDescription(request.description());
 		movement.setUpdatedAt(LocalDateTime.now());
 		movement.setUpdatedBy(user);
 
+		audit.record(companyId, userId, "Movimiento editado", movementRef(movement), before, describe(movement), null);
 		return toMovementResponse(cashMovementRepository.save(movement));
 	}
 
@@ -400,6 +421,8 @@ public class CashSessionService {
 		User user = userRepository.findByIdAndCompanyId(userId, companyId)
 				.orElseThrow(() -> new IllegalArgumentException("Usuario no encontrado."));
 
+		audit.record(companyId, userId, "Movimiento anulado", movementRef(movement), describe(movement),
+		        "Anulado", request.reason());
 		movement.setStatus(CashMovementStatus.ANULADO);
 		movement.setCanceledAt(LocalDateTime.now());
 		movement.setCanceledBy(user);

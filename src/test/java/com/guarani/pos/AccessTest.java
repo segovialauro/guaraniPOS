@@ -56,6 +56,29 @@ class AccessTest extends PostgresTestBase {
     }
 
     @Test
+    void auditIsPrivateToCompanyAdmins() throws Exception {
+        long id = company("auditor");
+        company("ajenaa");
+        String owner = countAdmin("auditor");
+        String other = countAdmin("ajenaa");
+        cashier(id);
+        String path = "/api/auditoria";
+        db.update("""
+                insert into auditoria_accion(empresa_id,usuario_id,nombre,rol,accion,referencia,posterior,fecha)
+                select ?,1,'Ana','CAJERO','Cobro a cliente','Pago '||n,'Saldo: 0','2026-01-02 01:00:00+00'
+                from generate_series(1,31) n
+                """, id);
+        http.perform(get(path).header("Authorization",token("auditor"))).andExpect(status().isForbidden());
+        http.perform(get(path).header("Authorization",other)).andExpect(jsonPath("$.items").isEmpty());
+        http.perform(get(path).header("Authorization",owner).param("q","ana").param("to","2026-01-01"))
+                .andExpect(jsonPath("$.items.length()").value(30)).andExpect(jsonPath("$.more").value(true));
+        http.perform(get(path).header("Authorization",owner).param("from","2026-01-02"))
+                .andExpect(jsonPath("$.items").isEmpty());
+        http.perform(get(path).header("Authorization",owner).param("action","Venta anulada"))
+                .andExpect(jsonPath("$.items").isEmpty());
+    }
+
+    @Test
     void financialDashboardRestrictsExpensesToOwningAdmins() throws Exception {
         long id = company("finanzas");
         company("finajena");
@@ -83,6 +106,10 @@ class AccessTest extends PostgresTestBase {
         http.perform(post(cancel).header("Authorization",other)).andExpect(status().is4xxClientError());
         http.perform(post(cancel).header("Authorization",owner)).andExpect(status().isOk());
         http.perform(get(url).header("Authorization",owner)).andExpect(jsonPath("$.months[0].flow").value(0));
+        http.perform(get("/api/auditoria").header("Authorization",owner).param("q","Gasto #"+key))
+                .andExpect(jsonPath("$.items.length()").value(2))
+                .andExpect(jsonPath("$.items[0].action").value("Gasto anulado"))
+                .andExpect(jsonPath("$.items[1].action").value("Gasto registrado"));
     }
 
     @Test
@@ -214,7 +241,7 @@ class AccessTest extends PostgresTestBase {
     void ranksSuppliersByLatestPurchaseNotHistoricalMinimum() throws Exception {
         long company = company("precios");
         String admin = countAdmin("precios");
-        products.importFromExcel(company, excel("001"), true);
+        products.importFromExcel(company, adminId(company), excel("001"), true);
         Long product = db.queryForObject("select id from producto where empresa_id=? and codigo='001'",Long.class,company);
         db.update("update producto set stock_minimo=6, stock_actual=1 where id=?",product);
         Long a = db.queryForObject("insert into proveedor(empresa_id,name) values (?,'A') returning id", Long.class,company);
@@ -247,7 +274,7 @@ class AccessTest extends PostgresTestBase {
         String admin = countAdmin("restock");
         String foreign = countAdmin("restockother");
         cashier(company);
-        products.importFromExcel(company, excel("001","002","003"), true);
+        products.importFromExcel(company, adminId(company), excel("001","002","003"), true);
         var supplier = db.queryForObject("insert into proveedor(empresa_id,name) values (?,'Proveedor') returning id", Long.class,company);
         Long product = db.queryForObject("select id from producto where empresa_id=? and codigo='001'",Long.class,company);
         db.update("update producto set stock_minimo=0 where empresa_id=?",company);
@@ -306,7 +333,7 @@ class AccessTest extends PostgresTestBase {
         String admin = countAdmin("counts");
         String foreign = countAdmin("countsother");
         cashier(other);
-        products.importFromExcel(company, excel("001"), true);
+        products.importFromExcel(company, adminId(company), excel("001"), true);
         Long product = db.queryForObject("select id from producto where empresa_id=?", Long.class, company);
         String url = "/api/inventario/conteos";
         String body = """
@@ -372,7 +399,7 @@ class AccessTest extends PostgresTestBase {
         assertThat(auth.login(new LoginRequest("warehouse", "701", "Password42"), "local").role()).isEqualTo("DEPOSITO");
         String token = "Bearer " + auth.quickPin(new QuickPinRequest("warehouse", "0186"), "local").token();
         String foreign = "Bearer " + auth.quickPin(new QuickPinRequest("warehouseother", "0187"), "local").token();
-        products.importFromExcel(id, excel("001"), true);
+        products.importFromExcel(id, adminId(id), excel("001"), true);
         var product = db.queryForObject("select id from producto where empresa_id=?", Long.class, id);
         var supplier = db.queryForObject("insert into proveedor(empresa_id,name) values (?,'Prueba') returning id", Long.class,id);
         var order = db.queryForObject("""
@@ -432,8 +459,8 @@ class AccessTest extends PostgresTestBase {
         String token = "Bearer " + auth.quickPin(new QuickPinRequest("seller", "0185"), "local").token();
         assertThatThrownBy(() -> auth.quickPin(new QuickPinRequest("sellerother", "0185"), "local"))
                 .isInstanceOf(RuntimeException.class);
-        products.importFromExcel(id, excel("001"), true);
-        products.importFromExcel(other, excel("002"), true);
+        products.importFromExcel(id, adminId(id), excel("001"), true);
+        products.importFromExcel(other, adminId(other), excel("002"), true);
         http.perform(get("/api/auth/me/permissions").header("Authorization", "Bearer " + login.token()))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.permissions", org.hamcrest.Matchers.containsInAnyOrder(
                         "CATALOGO_VER","CLIENTE_VER","CLIENTE_CREAR","PRESUPUESTO_CREAR","PRESUPUESTO_VER_PROPIOS")));
@@ -485,7 +512,7 @@ class AccessTest extends PostgresTestBase {
     void importsFiveHundredProductsInBatches() throws Exception {
         long id = company("bulk");
         String[] codes = java.util.stream.IntStream.range(0, 500).mapToObj(Integer::toString).toArray(String[]::new);
-        assertThat(products.importFromExcel(id, excel(codes), true).importedCount()).isEqualTo(500);
+        assertThat(products.importFromExcel(id, adminId(id), excel(codes), true).importedCount()).isEqualTo(500);
         assertThat(products.findAll(id, "")).hasSize(500);
         var product = products.findByBarcode(id, "000499");
         assertThat(product.qrContenido()).endsWith("/" + product.id() + "/qr-view");
@@ -495,19 +522,19 @@ class AccessTest extends PostgresTestBase {
     void previewAndConfirmationAreScopedAndAtomic() throws Exception {
         long first = company("catalogone");
         long second = company("catalogtwo");
-        var duplicates = products.importFromExcel(first, excel("AB", "ab", ""), true);
+        var duplicates = products.importFromExcel(first, adminId(first), excel("AB", "ab", ""), true);
         assertThat(duplicates.importedCount()).isZero();
         assertThat(duplicates.rows().get(1).line()).isEqualTo(3);
         assertThat(duplicates.rows().get(1).error()).contains("repetido");
         assertThat(duplicates.rows().get(2).error()).contains("codigo");
         var file = excel("001", "002");
-        var preview = products.importFromExcel(first, file, false);
+        var preview = products.importFromExcel(first, adminId(first), file, false);
         assertThat(preview.rows()).hasSize(2);
         assertThat(products.findAll(first, "")).isEmpty();
-        assertThat(products.importFromExcel(first, excel("002"), true).importedCount()).isOne();
-        assertThat(products.importFromExcel(first, file, true).importedCount()).isZero();
+        assertThat(products.importFromExcel(first, adminId(first), excel("002"), true).importedCount()).isOne();
+        assertThat(products.importFromExcel(first, adminId(first), file, true).importedCount()).isZero();
         assertThat(products.findAll(first, "")).hasSize(1);
-        assertThat(products.importFromExcel(second, file, true).importedCount()).isEqualTo(2);
+        assertThat(products.importFromExcel(second, adminId(second), file, true).importedCount()).isEqualTo(2);
         var product = products.findByBarcode(second, "000001");
         assertThat(product.codigo()).isEqualTo("001");
         assertThat(product.precioCosto()).isEqualByComparingTo("1200.50");
@@ -568,6 +595,10 @@ class AccessTest extends PostgresTestBase {
                 .isInstanceOf(IllegalArgumentException.class);
         assertThat(companies.getLicenseHistory(role, "principal", id)).hasSize(1);
         assertThat(db.queryForObject("select estado from empresa where id=?", String.class, id)).isEqualTo("SUSPENDIDA");
+    }
+
+    private long adminId(long company) {
+        return db.queryForObject("select id from usuario where empresa_id=? and cedula='100'",Long.class,company);
     }
 
     long company(String code) {

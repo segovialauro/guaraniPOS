@@ -23,6 +23,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 
+import com.guarani.pos.audit.ActionLog;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.data.domain.PageRequest;
@@ -79,6 +80,7 @@ import com.lowagie.text.pdf.PdfWriter;
 
 @Service
 public class SaleService {
+    private final ActionLog audit;
 
     private static final List<String> ALLOWED_METHODS = List.of(
             "EFECTIVO", "TRANSFERENCIA", "TARJETA_DEBITO", "TARJETA_CREDITO", "QR", "CREDITO_CLIENTE");
@@ -97,7 +99,7 @@ public class SaleService {
     private final InventoryMovementRepository inventoryMovementRepository;
     private final ElectronicInvoiceService electronicInvoiceService;
 
-    public SaleService(SaleRepository saleRepository,
+    public SaleService(ActionLog audit, SaleRepository saleRepository,
                        com.guarani.pos.pagare.service.PagareService receivables,
                        SalePaymentRepository salePaymentRepository,
                        ProductRepository productRepository,
@@ -110,6 +112,7 @@ public class SaleService {
                        SubscriptionAccessService subscriptionAccessService,
                        InventoryMovementRepository inventoryMovementRepository,
                        ElectronicInvoiceService electronicInvoiceService) {
+        this.audit = audit;
         this.saleRepository = saleRepository;
         this.salePaymentRepository = salePaymentRepository;
         this.receivables = receivables;
@@ -475,6 +478,8 @@ public class SaleService {
         }
         salePaymentRepository.flush();
         if (terms != null && terms.deposit().signum()>0) salePaymentRepository.refreshOpenTotals(cashSession);
+        audit.record(companyId, userId, "Venta registrada", saved.getNumeroOperacion(), null,
+                "Total: " + saved.getTotal(), null);
         return toResponse(saved);
     }
 
@@ -510,6 +515,8 @@ public class SaleService {
                     "Reposicion por anulacion de venta " + sale.getNumeroOperacion());
         }
 
+        audit.record(companyId, userId, "Venta anulada", sale.getNumeroOperacion(),
+                "Confirmada: " + sale.getTotal(), "Anulada: 0", request.reason());
         sale.setEstado("ANULADA");
         refreshAfterReversal(sale);
         sale.setCancellationReason(trimToNull(request.reason()));
@@ -574,6 +581,8 @@ public class SaleService {
             returnAmount = returnAmount.add(itemReturnAmount);
         }
 
+        audit.record(companyId, userId, "Devolución", sale.getNumeroOperacion(),
+                "Total: " + sale.getTotal(), "Total: " + sale.getTotal().subtract(returnAmount), request.reason());
         sale.setReturnReason(trimToNull(request.reason()));
         sale.setReturnedAt(LocalDateTime.now());
         sale.setReturnedBy(user);

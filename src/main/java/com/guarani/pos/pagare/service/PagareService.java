@@ -7,6 +7,7 @@ import java.time.YearMonth;
 import java.util.List;
 import java.util.Locale;
 
+import com.guarani.pos.audit.ActionLog;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -32,6 +33,7 @@ import com.guarani.pos.sale.model.Sale;
 
 @Service
 public class PagareService {
+    private final ActionLog audit;
 
     private final PagareRepository pagareRepository;
     private final CompanyRepository companyRepository;
@@ -41,13 +43,14 @@ public class PagareService {
     private final CashMovementRepository cashMovementRepository;
     private final org.springframework.jdbc.core.JdbcTemplate db;
 
-    public PagareService(PagareRepository pagareRepository,
+    public PagareService(ActionLog audit, PagareRepository pagareRepository,
                          org.springframework.jdbc.core.JdbcTemplate db,
                          CompanyRepository companyRepository,
                          CustomerRepository customerRepository,
                          UserRepository userRepository,
                          CashSessionRepository cashSessionRepository,
                          CashMovementRepository cashMovementRepository) {
+        this.audit = audit;
         this.pagareRepository = pagareRepository;
         this.db = db;
         this.companyRepository = companyRepository;
@@ -172,6 +175,9 @@ public class PagareService {
         pago.setObservacion(request.observation());
 
         pagare.getPagos().add(pago);
+        audit.record(companyId, userId, "Cobro a cliente", pagare.getNumeroPagare(),
+                "Saldo: " + pagare.getSaldo(), "Saldo: " + pagare.getSaldo().subtract(request.amount()),
+                request.paymentMethod() + " · " + request.amount());
         pagare.setSaldo(pagare.getSaldo().subtract(request.amount()));
         db.update("""
                 update cobranza_gestion set cierre=case when compromiso_fecha < ? then 'CUMPLIDO TARDE' else 'CUMPLIDO' end

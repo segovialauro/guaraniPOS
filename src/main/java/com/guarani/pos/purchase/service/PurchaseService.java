@@ -8,6 +8,7 @@ import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Locale;
 
+import com.guarani.pos.audit.ActionLog;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -47,6 +48,7 @@ import com.guarani.pos.supplier.repository.SupplierRepository;
 
 @Service
 public class PurchaseService {
+    private final ActionLog audit;
 
     private static final List<String> ALLOWED_PAYMENT_METHODS = List.of(
             "EFECTIVO", "TRANSFERENCIA", "TARJETA_DEBITO", "TARJETA_CREDITO", "QR", "BANCARD_QR");
@@ -63,7 +65,7 @@ public class PurchaseService {
     private final CashMovementRepository cashMovementRepository;
     private final SalePaymentRepository salePaymentRepository;
 
-    public PurchaseService(CompanyRepository companyRepository,
+    public PurchaseService(ActionLog audit, CompanyRepository companyRepository,
                            PurchaseRepository purchaseRepository,
                            SupplierRepository supplierRepository,
                            ProductRepository productRepository,
@@ -74,6 +76,7 @@ public class PurchaseService {
                            SubscriptionAccessService subscriptionAccessService,
                            CashMovementRepository cashMovementRepository,
                            SalePaymentRepository salePaymentRepository) {
+        this.audit = audit;
         this.companyRepository = companyRepository;
         this.purchaseRepository = purchaseRepository;
         this.supplierRepository = supplierRepository;
@@ -229,6 +232,8 @@ public class PurchaseService {
             );
         }
 
+        audit.record(companyId, userId, "Compra registrada", purchase.getInvoiceNumber(), null,
+                "Total: " + subtotal + " · Pago inicial: " + initialPayment + " · Saldo: " + purchase.getBalance(), null);
         return toResponse(purchaseRepository.save(purchase));
     }
 
@@ -436,6 +441,8 @@ public class PurchaseService {
         BigDecimal newPaidAmount = nvl(purchase.getPaidAmount()).add(amount);
         BigDecimal newBalance = nvl(purchase.getTotal()).subtract(newPaidAmount);
 
+        audit.record(companyId, userId, "Pago a proveedor", purchase.getInvoiceNumber(),
+                "Saldo: " + purchase.getBalance(), "Saldo: " + newBalance, paymentMethod + " · " + request.amount());
         purchase.setPaidAmount(newPaidAmount);
         purchase.setBalance(newBalance);
         purchase.setStatus(resolvePurchaseStatus(purchase.getTotal(), newPaidAmount));
@@ -488,6 +495,8 @@ public class PurchaseService {
             );
         }
 
+        audit.record(companyId, userId, "Compra anulada", purchase.getInvoiceNumber(),
+                "Saldo: " + purchase.getBalance(), "Anulada: 0", request.reason());
         purchase.setStatus("ANULADA");
         purchase.setReceiptStatus("ANULADA");
         purchase.setCancelReason(request.reason().trim());

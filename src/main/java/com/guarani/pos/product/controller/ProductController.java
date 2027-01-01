@@ -70,12 +70,12 @@ public class ProductController {
 
     @PostMapping("/importar-excel/vista-previa")
     public ProductImportResponse preview(@RequestParam("file") MultipartFile file) {
-        return productService.importFromExcel(SecurityUtils.getCurrentCompanyId(), file, false);
+        return productService.importFromExcel(SecurityUtils.getCurrentCompanyId(), SecurityUtils.getCurrentUserId(), file, false);
     }
 
     @PostMapping("/importar-excel/confirmar")
     public ProductImportResponse importExcel(@RequestParam("file") MultipartFile file) {
-        return productService.importFromExcel(SecurityUtils.getCurrentCompanyId(), file, true);
+        return productService.importFromExcel(SecurityUtils.getCurrentCompanyId(), SecurityUtils.getCurrentUserId(), file, true);
     }
 
     @PutMapping("/{id}")

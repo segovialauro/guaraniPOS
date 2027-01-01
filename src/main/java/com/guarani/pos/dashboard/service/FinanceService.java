@@ -1,5 +1,6 @@
 package com.guarani.pos.dashboard.service;
 
+import com.guarani.pos.audit.ActionLog;
 import jakarta.validation.constraints.*;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
@@ -17,7 +18,12 @@ public class FinanceService {
     private static final ZoneId PY = ZoneId.of("America/Asuncion");
     private final JdbcTemplate db;
 
-    public FinanceService(JdbcTemplate db) { this.db = db; }
+    private final ActionLog audit;
+
+    public FinanceService(JdbcTemplate db, ActionLog audit) {
+        this.db = db;
+        this.audit = audit;
+    }
 
     public record ExpenseRequest(@NotNull LocalDate date,
             @NotNull @Pattern(regexp="ALQUILER|PERSONAL|SERVICIOS|TRANSPORTE|MARKETING|OTROS") String category,
@@ -33,20 +39,28 @@ public class FinanceService {
     public record Report(LocalDate today, List<Month> months, List<Product> products, Inventory inventory,
                          List<Horizon> forecast, List<Expense> expenses) {}
 
+    @Transactional
     public void register(long company,long user,ExpenseRequest request) {
         if (request.date().isAfter(LocalDate.now(PY)) || request.date().getYear()<2000)
             throw new IllegalArgumentException("Indicá la fecha en que se pagó el gasto.");
-        db.update("""
+        var ids = db.queryForList("""
                 insert into gasto_operativo(empresa_id,registrado_por,fecha,categoria,concepto,monto,solicitud)
-                values (?,?,?,?,?,?,?) on conflict(empresa_id,solicitud) do nothing
-                """,company,user,request.date(),request.category(),request.description().trim(),request.amount(),request.requestId());
+                values (?,?,?,?,?,?,?) on conflict(empresa_id,solicitud) do nothing returning id
+                """,Long.class,company,user,request.date(),request.category(),request.description().trim(),request.amount(),request.requestId());
+        if (!ids.isEmpty()) {
+            audit.record(company,user,"Gasto registrado","Gasto #" + ids.get(0),null,
+                    request.category() + ": " + request.amount(),request.description().trim());
+        }
     }
 
+    @Transactional
     public void cancel(long company,long user,long id) {
-        if (db.update("""
+        var amounts = db.queryForList("""
                 update gasto_operativo set anulado_por=?,anulado_en=current_timestamp
-                where empresa_id=? and id=? and anulado_en is null
-                """,user,company,id)!=1) throw new IllegalArgumentException("No se encontró el gasto activo.");
+                where empresa_id=? and id=? and anulado_en is null returning monto
+                """,BigDecimal.class,user,company,id);
+        if (amounts.isEmpty()) throw new IllegalArgumentException("No se encontró el gasto activo.");
+        audit.record(company,user,"Gasto anulado","Gasto #" + id,"Monto: " + amounts.get(0),"Anulado: 0",null);
     }
 
     private static BigDecimal percent(BigDecimal profit,BigDecimal sales) {

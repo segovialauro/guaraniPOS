@@ -13,6 +13,7 @@ import com.guarani.pos.inventory.repository.InventoryMovementRepository;
 import com.guarani.pos.inventory.security.InventoryPermission;
 import com.guarani.pos.product.model.Product;
 import com.guarani.pos.product.repository.ProductRepository;
+import com.guarani.pos.audit.ActionLog;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -26,6 +27,7 @@ import java.util.Locale;
 
 @Service
 public class InventoryService {
+    private final ActionLog audit;
 
     private final ProductRepository productRepository;
     private final CompanyRepository companyRepository;
@@ -33,11 +35,12 @@ public class InventoryService {
     private final InventoryMovementRepository inventoryMovementRepository;
     private final AuthorizationService authorizationService;
 
-    public InventoryService(ProductRepository productRepository,
+    public InventoryService(ActionLog audit, ProductRepository productRepository,
                             CompanyRepository companyRepository,
                             UserRepository userRepository,
                             InventoryMovementRepository inventoryMovementRepository,
                             AuthorizationService authorizationService) {
+        this.audit = audit;
         this.productRepository = productRepository;
         this.companyRepository = companyRepository;
         this.userRepository = userRepository;
@@ -163,6 +166,8 @@ public class InventoryService {
         movement.setNewStock(newStock);
         movement.setReason(request.reason().trim());
 
+        audit.record(companyId, userId, "Ajuste de stock", product.getCodigo() + " · " + product.getNombre(),
+                previousStock.toPlainString(), newStock.toPlainString(), movement.getReason());
         return toMovementResponse(inventoryMovementRepository.save(movement));
     }
 
