@@ -11,7 +11,7 @@ import org.springframework.web.filter.OncePerRequestFilter;
 
 import com.guarani.pos.auth.service.JwtService;
 
-import io.jsonwebtoken.Claims;
+import com.auth0.jwt.interfaces.DecodedJWT;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
@@ -51,14 +51,14 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
         String token = authHeader.substring(7);
 
         try {
-            Claims claims = jwtService.extractAllClaims(token);
-            Long userId = ((Number) claims.get("userId")).longValue();
-            Long companyId = ((Number) claims.get("companyId")).longValue();
-            String tenantCode = claims.get("tenant", String.class);
-            String datasourceKey = claims.get("tenantDatasourceKey", String.class);
-            String databaseMode = claims.get("tenantDatabaseMode", String.class);
+            DecodedJWT claims = jwtService.extractAllClaims(token);
+            Long userId = claims.getClaim("userId").asLong();
+            Long companyId = claims.getClaim("companyId").asLong();
+            String tenantCode = claims.getClaim("tenant").asString();
+            String datasourceKey = claims.getClaim("tenantDatasourceKey").asString();
+            String databaseMode = claims.getClaim("tenantDatabaseMode").asString();
             String cedula = claims.getSubject();
-            String role = claims.get("role", String.class);
+            String role = claims.getClaim("role").asString();
 
             JwtUserDetails jwtUserDetails = new JwtUserDetails(
                     userId,
@@ -76,7 +76,7 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                             List.of(new SimpleGrantedAuthority("ROLE_" + role))
                     );
 
-            long version = ((Number) claims.get("sessionVersion")).longValue();
+            long version = claims.getClaim("sessionVersion").asLong();
             TenantDataSourceContext.setCurrentDatasourceKey(datasourceKey);
             companyAccessGuardService.validateSession(jwtUserDetails, version,
                     "POST".equals(request.getMethod()) && "/api/auth/change-temporary-password".equals(path));

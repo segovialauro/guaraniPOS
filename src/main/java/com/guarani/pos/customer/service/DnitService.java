@@ -1,6 +1,6 @@
 package com.guarani.pos.customer.service;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectMapper;
 import org.springframework.core.env.Environment;
 import org.springframework.stereotype.Service;
 
@@ -59,7 +59,7 @@ public class DnitService {
             if (response.statusCode() == 200) return parse(response.body(), ruc);
         } catch (InterruptedException ex) {
             Thread.currentThread().interrupt();
-        } catch (IOException ex) {
+        } catch (IOException | tools.jackson.core.JacksonException ex) {
             return unavailable();
         }
         return unavailable();
