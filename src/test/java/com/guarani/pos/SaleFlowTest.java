@@ -358,6 +358,30 @@ class SaleFlowTest extends PostgresTestBase {
     }
 
     @Test
+    void expensesAffectOnlyTheirOriginalOpenSession() {
+        var today = java.time.LocalDate.now(java.time.ZoneId.of("America/Asuncion"));
+        var payment = new com.guarani.pos.dashboard.service.FinanceService.ExpenseRequest(
+                today,"SERVICIOS","Luz",amount(1200),java.util.UUID.randomUUID(),"CAJA","FC-1",null);
+        finance.register(1,1,payment);
+        finance.register(1,1,payment);
+        assertThat(cash.getCurrent(1L,1L).expectedCash()).isEqualByComparingTo("3800");
+        var item = finance.report(1,java.time.YearMonth.from(today)).expenses().get(0);
+        assertThat(item.receipt()).isEqualTo("FC-1");
+        var withdrawal = cash.getCurrentMovements(1L,1L).get(0);
+        assertThat(withdrawal.source()).isEqualTo("GASTO");
+        assertThatThrownBy(() -> cash.cancelMovement(1L,1L,withdrawal.id(),new CashMovementCancelRequest("Error")))
+                .isInstanceOf(IllegalArgumentException.class);
+        finance.cancel(1,1,item.id());
+        assertThat(cash.getCurrent(1L,1L).expectedCash()).isEqualByComparingTo("5000");
+        finance.register(1,1,new com.guarani.pos.dashboard.service.FinanceService.ExpenseRequest(
+                today,"SERVICIOS","Agua",amount(500),java.util.UUID.randomUUID(),"CAJA",null,null));
+        long id = finance.report(1,java.time.YearMonth.from(today)).expenses().get(0).id();
+        cash.close(1L,1L,new CashCloseRequest(amount(4500),null));
+        assertThatThrownBy(() -> finance.cancel(1,1,id)).hasMessageContaining("cerrada");
+        assertThat(finance.report(1,java.time.YearMonth.from(today)).months().get(0).expenses()).isEqualByComparingTo("500");
+    }
+
+    @Test
     void alertThresholdsUseRealOperationsAndIgnoreDescriptionEdits() {
         db.update("insert into alerta_config values (1,20,2,500,1000,20)");
         var first = sell(1,1,8001,0);

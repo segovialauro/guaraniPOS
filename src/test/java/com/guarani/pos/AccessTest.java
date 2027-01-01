@@ -56,6 +56,49 @@ class AccessTest extends PostgresTestBase {
     }
 
     @Test
+    void recurringExpensesAreScopedAndOnlyConfirmedPaymentsSpendBudget() throws Exception {
+        long id = company("gastos");
+        company("gastoajeno");
+        String owner = countAdmin("gastos");
+        String other = countAdmin("gastoajeno");
+        String path = "/api/dashboard/finanzas";
+        String notices = "/api/auditoria/notificaciones";
+        var today = LocalDate.now(java.time.ZoneId.of("America/Asuncion"));
+        String report = path+"?month="+YearMonth.from(today);
+        http.perform(post(path+"/categorias").header("Authorization",owner).contentType("application/json")
+                .content("{\"name\":\"Internet\"}")).andExpect(status().isOk());
+        http.perform(post(path+"/presupuesto").header("Authorization",owner).contentType("application/json")
+                .content("{\"month\":\""+today.withDayOfMonth(1)+"\",\"amount\":100}")).andExpect(status().isOk());
+        String template = """
+                {"category":"INTERNET","description":"Fibra","amount":125,"start":"%s"}
+                """.formatted(today);
+        http.perform(post(path+"/recurrentes").header("Authorization",other).contentType("application/json").content(template))
+                .andExpect(status().is4xxClientError());
+        http.perform(post(path+"/recurrentes").header("Authorization",owner).contentType("application/json").content(template))
+                .andExpect(status().isOk());
+        http.perform(get(report).header("Authorization",owner)).andExpect(jsonPath("$.months[0].expenses").value(0))
+                .andExpect(jsonPath("$.settings.recurring[0].paid").value(false));
+        http.perform(get(notices).header("Authorization",owner)).andExpect(jsonPath("$.groups[?(@.kind=='GASTOS')]").isNotEmpty());
+        var key=db.queryForObject("select id from gasto_recurrente where empresa_id=?",Long.class,id);
+        String body = """
+                {"category":"INTERNET","description":"Fibra","amount":125,"date":"%s","method":"BANCO","recurringId":%d,"requestId":"%s"}
+                """;
+        for (int i=0;i<2;i++) {
+            http.perform(post(path+"/gastos").header("Authorization",owner).contentType("application/json")
+                    .content(body.formatted(today,key,UUID.randomUUID())))
+                    .andExpect(i==0 ? status().isOk() : status().is4xxClientError());
+        }
+        http.perform(get(notices).header("Authorization",owner))
+                .andExpect(jsonPath("$.groups[?(@.kind=='PRESUPUESTO')]").isNotEmpty())
+                .andExpect(jsonPath("$.groups[?(@.kind=='GASTOS')]").isEmpty());
+        var expense=db.queryForObject("select id from gasto_operativo where empresa_id=?",Long.class,id);
+        http.perform(post(path+"/gastos/"+expense+"/anular").header("Authorization",owner)).andExpect(status().isOk());
+        http.perform(get(notices).header("Authorization",owner))
+                .andExpect(jsonPath("$.groups[?(@.kind=='PRESUPUESTO')]").isEmpty())
+                .andExpect(jsonPath("$.groups[?(@.kind=='GASTOS')]").isNotEmpty());
+    }
+
+    @Test
     void operationalNotificationsUseCurrentBalancesAndLocalDates() throws Exception {
         long id = company("avisosops");
         company("otrosops");

@@ -1,5 +1,6 @@
 package com.guarani.pos.dashboard.controller;
 
+import com.guarani.pos.dashboard.service.ExpensePlans;
 import com.guarani.pos.dashboard.service.FinanceService;
 import com.guarani.pos.security.SecurityUtils;
 import jakarta.validation.Valid;
@@ -11,7 +12,32 @@ import org.springframework.web.bind.annotation.*;
 public class FinanceController {
     private final FinanceService service;
 
-    public FinanceController(FinanceService service) { this.service = service; }
+    private final ExpensePlans plans;
+
+    public FinanceController(FinanceService service,ExpensePlans plans) {
+        this.service = service;
+        this.plans = plans;
+    }
+
+    @PostMapping("/categorias")
+    public void add(@Valid @RequestBody ExpensePlans.Category request) {
+        plans.add(SecurityUtils.getCurrentCompanyId(), SecurityUtils.getCurrentUserId(), request);
+    }
+
+    @PostMapping("/presupuesto")
+    public void budget(@Valid @RequestBody ExpensePlans.Budget request) {
+        plans.setBudget(SecurityUtils.getCurrentCompanyId(), SecurityUtils.getCurrentUserId(), request);
+    }
+
+    @PostMapping("/recurrentes")
+    public void schedule(@Valid @RequestBody ExpensePlans.Template request) {
+        plans.schedule(SecurityUtils.getCurrentCompanyId(), SecurityUtils.getCurrentUserId(), request);
+    }
+
+    @PostMapping("/recurrentes/{id}/detener")
+    public void stop(@PathVariable long id) {
+        plans.stop(SecurityUtils.getCurrentCompanyId(), SecurityUtils.getCurrentUserId(), id);
+    }
 
     @GetMapping
     public FinanceService.Report report(@RequestParam String month) {

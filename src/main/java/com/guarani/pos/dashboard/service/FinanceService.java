@@ -1,6 +1,8 @@
 package com.guarani.pos.dashboard.service;
 
 import com.guarani.pos.audit.ActionLog;
+import com.guarani.pos.company.repository.CompanyRepository;
+import com.guarani.pos.cash.service.CashSessionService;
 import jakarta.validation.constraints.*;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
@@ -20,16 +22,26 @@ public class FinanceService {
 
     private final ActionLog audit;
 
-    public FinanceService(JdbcTemplate db, ActionLog audit) {
+    private final ExpensePlans plans;
+    private final CompanyRepository companies;
+    private final CashSessionService cash;
+
+    public FinanceService(JdbcTemplate db, ActionLog audit, ExpensePlans plans,
+                          CompanyRepository companies, CashSessionService cash) {
+        this.plans = plans;
+        this.companies = companies;
+        this.cash = cash;
         this.db = db;
         this.audit = audit;
     }
 
     public record ExpenseRequest(@NotNull LocalDate date,
-            @NotNull @Pattern(regexp="ALQUILER|PERSONAL|SERVICIOS|TRANSPORTE|MARKETING|OTROS") String category,
+            @NotBlank @Size(max=30) String category,
             @NotBlank @Size(max=160) String description,
-            @NotNull @Positive @Digits(integer=13,fraction=2) BigDecimal amount, @NotNull UUID requestId) {}
-    public record Expense(long id, LocalDate date, String category, String description, BigDecimal amount, boolean voided) {}
+            @NotNull @Positive @Digits(integer=13,fraction=2) BigDecimal amount, @NotNull UUID requestId,
+            @Pattern(regexp="CAJA|BANCO") String method, @Size(max=100) String receipt, Long recurringId) {}
+    public record Expense(long id, LocalDate date, String category, String description, BigDecimal amount, boolean voided,
+                          String method,String receipt,Long recurringId) {}
     public record Product(String code, String name, BigDecimal quantity, BigDecimal sales, BigDecimal profit, BigDecimal margin) {}
     public record Month(String month, BigDecimal sales, BigDecimal cost, long missing, BigDecimal gross, BigDecimal margin,
                         BigDecimal expenses, BigDecimal commissions, BigDecimal result,
@@ -37,24 +49,61 @@ public class FinanceService {
     public record Inventory(BigDecimal value, long unpriced, long negative) {}
     public record Horizon(String period, BigDecimal receivable, BigDecimal payable, BigDecimal net) {}
     public record Report(LocalDate today, List<Month> months, List<Product> products, Inventory inventory,
-                         List<Horizon> forecast, List<Expense> expenses) {}
+                         List<Horizon> forecast, List<Expense> expenses, ExpensePlans.Settings settings) {}
 
     @Transactional
     public void register(long company,long user,ExpenseRequest request) {
         if (request.date().isAfter(LocalDate.now(PY)) || request.date().getYear()<2000)
             throw new IllegalArgumentException("Indicá la fecha en que se pagó el gasto.");
-        var ids = db.queryForList("""
-                insert into gasto_operativo(empresa_id,registrado_por,fecha,categoria,concepto,monto,solicitud)
-                values (?,?,?,?,?,?,?) on conflict(empresa_id,solicitud) do nothing returning id
-                """,Long.class,company,user,request.date(),request.category(),request.description().trim(),request.amount(),request.requestId());
-        if (!ids.isEmpty()) {
-            audit.record(company,user,"Gasto registrado","Gasto #" + ids.get(0),null,
-                    request.category() + ": " + request.amount(),request.description().trim());
+        companies.lockForOperations(company);
+        if (Boolean.TRUE.equals(db.queryForObject("select exists(select 1 from gasto_operativo where empresa_id=? and solicitud=?)",
+                Boolean.class,company,request.requestId()))) return;
+        plans.validate(company,request.category());
+        if (request.recurringId()!=null) {
+            var template = plans.recurring(company,request.date().withDayOfMonth(1)).stream()
+                    .filter(r -> r.id()==request.recurringId() && !r.paid()).findFirst()
+                    .orElseThrow(() -> new IllegalArgumentException("El gasto mensual ya fue pagado o no está disponible."));
+            if (!template.category().equals(request.category()) || !template.description().equals(request.description().trim()))
+                throw new IllegalArgumentException("La programación no coincide con el gasto.");
         }
+        // Older clients did not supply a payment source. Never infer a cash withdrawal.
+        String method = request.method()==null ? "SIN_DEFINIR" : request.method();
+        Long movement = null;
+        if ("CAJA".equals(method)) {
+            if (!request.date().equals(LocalDate.now(PY))) throw new IllegalArgumentException("Caja solo admite gastos de hoy.");
+            var session = cash.getCurrent(company,user);
+            if (session==null || !"ABIERTA".equals(session.status())) throw new IllegalArgumentException("Abrí tu caja primero.");
+            if (request.amount().compareTo(session.expectedCash())>0)
+                throw new IllegalArgumentException("El gasto supera el efectivo esperado.");
+            movement = db.queryForObject("""
+                    insert into caja_movimiento(caja_turno_id,empresa_id,usuario_id,tipo,monto,descripcion,origen)
+                    values (?,?,?,'RETIRO',?,?,'GASTO') returning id
+                    """,Long.class,session.id(),company,user,request.amount(),"Gasto: "+request.description().trim());
+        }
+        long id = db.queryForObject("""
+                insert into gasto_operativo(empresa_id,registrado_por,fecha,categoria,concepto,monto,solicitud,
+                    medio,comprobante,movimiento_id,recurrente_id)
+                values (?,?,?,?,?,?,?,?,?,?,?) returning id
+                """,Long.class,company,user,request.date(),request.category(),request.description().trim(),request.amount(),
+                request.requestId(),method,request.receipt()==null?null:request.receipt().strip(),movement,request.recurringId());
+        audit.record(company,user,"Gasto registrado","Gasto #" + id,null,
+                request.category() + ": " + request.amount()+" · "+method,request.description().trim());
     }
 
     @Transactional
     public void cancel(long company,long user,long id) {
+        companies.lockForOperations(company);
+        var movements = db.queryForList("""
+                select movimiento_id from gasto_operativo where empresa_id=? and id=?
+                and anulado_en is null and movimiento_id is not null
+                """,Long.class,company,id);
+        if (!movements.isEmpty() && db.update("""
+                update caja_movimiento m set estado='ANULADO',fecha_anulacion=current_timestamp,
+                    usuario_anulacion_id=?,motivo_anulacion='Anulación de gasto'
+                from caja_turno t where m.id=? and m.empresa_id=? and m.estado='ACTIVO' and m.origen='GASTO'
+                    and t.id=m.caja_turno_id and t.empresa_id=m.empresa_id and t.estado='ABIERTA'
+                """,user,movements.get(0),company)!=1)
+            throw new IllegalArgumentException("No se puede anular un gasto de una caja cerrada.");
         var amounts = db.queryForList("""
                 update gasto_operativo set anulado_por=?,anulado_en=current_timestamp
                 where empresa_id=? and id=? and anulado_en is null returning monto
@@ -158,10 +207,11 @@ public class FinanceService {
         var forecast=db.query(FORECAST,(rs,n)->new Horizon(rs.getString(1),rs.getBigDecimal(2),rs.getBigDecimal(3),
                 rs.getBigDecimal(2).subtract(rs.getBigDecimal(3))),company,company,today);
         var expenses=db.query("""
-                select id,fecha,categoria,concepto,monto,anulado_en is not null from gasto_operativo
+                select id,fecha,categoria,concepto,monto,anulado_en is not null,medio,comprobante,recurrente_id from gasto_operativo
                 where empresa_id=? and fecha>=? and fecha<? order by fecha desc,id desc
                 """,(rs,n)->new Expense(rs.getLong(1),rs.getObject(2,LocalDate.class),rs.getString(3),
-                rs.getString(4),rs.getBigDecimal(5),rs.getBoolean(6)),company,start,start.plusMonths(1));
-        return new Report(today,months,products,inventory,forecast,expenses);
+                rs.getString(4),rs.getBigDecimal(5),rs.getBoolean(6),rs.getString(7),rs.getString(8),
+                rs.getObject(9,Long.class)),company,start,start.plusMonths(1));
+        return new Report(today,months,products,inventory,forecast,expenses,plans.settings(company,start));
     }
 }

@@ -1,5 +1,6 @@
 package com.guarani.pos.audit;
 
+import com.guarani.pos.dashboard.service.ExpensePlans;
 import com.guarani.pos.security.SecurityUtils;
 import java.math.BigDecimal;
 import java.time.LocalDate;
@@ -19,7 +20,10 @@ public class NotificationController {
     private final NamedParameterJdbcTemplate db;
     private final AdminAlerts alerts;
 
-    public NotificationController(NamedParameterJdbcTemplate db, AdminAlerts alerts) {
+    private final ExpensePlans plans;
+
+    public NotificationController(NamedParameterJdbcTemplate db, AdminAlerts alerts, ExpensePlans plans) {
+        this.plans = plans;
         this.db = db;
         this.alerts = alerts;
     }
@@ -104,6 +108,12 @@ public class NotificationController {
                 }
             }
         });
+        LocalDate month = today.withDayOfMonth(1);
+        var excess = plans.excess(company,month);
+        if (excess.signum()>0) groups.add(new Group("PRESUPUESTO",1,excess,null));
+        var unpaid = plans.recurring(company,month).stream().filter(r -> !r.paid() && !r.due().isAfter(today)).toList();
+        if (!unpaid.isEmpty()) groups.add(new Group("GASTOS",unpaid.size(),
+                unpaid.stream().map(ExpensePlans.Recurring::amount).reduce(BigDecimal.ZERO,BigDecimal::add),unpaid.get(0).due()));
         return new Summary(today,alerts.pending(company),groups);
     }
 
