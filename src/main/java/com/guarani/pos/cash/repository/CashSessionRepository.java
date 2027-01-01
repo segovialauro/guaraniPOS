@@ -12,22 +12,14 @@ public interface CashSessionRepository extends JpaRepository<CashSession, Long> 
 
     Optional<CashSession> findFirstByCompany_IdAndEstadoOrderByOpenedAtDesc(Long companyId, String estado);//borrar mas adelante
 
-    List<CashSession> findAllByCompany_IdOrderByOpenedAtDesc(Long companyId);
-
-    List<CashSession> findAllByCompany_IdAndEstadoOrderByOpenedAtDesc(Long companyId, String estado);
-
-    List<CashSession> findAllByCompany_IdAndOpenedAtBetweenOrderByOpenedAtDesc(
-            Long companyId,
-            LocalDateTime from,
-            LocalDateTime to
-    );
-
-    List<CashSession> findAllByCompany_IdAndEstadoAndOpenedAtBetweenOrderByOpenedAtDesc(
-            Long companyId,
-            String estado,
-            LocalDateTime from,
-            LocalDateTime to
-    );
+    @org.springframework.data.jpa.repository.Query("""
+        select c from CashSession c where c.company.id = :companyId
+          and (:status is null or c.estado = :status)
+          and (cast(:startAt as timestamp) is null or c.openedAt >= :startAt)
+          and (cast(:endAt as timestamp) is null or c.openedAt < :endAt)
+        order by c.openedAt desc
+        """)
+    List<CashSession> history(Long companyId, String status, LocalDateTime startAt, LocalDateTime endAt);
     
     Optional<CashSession> findFirstByCompany_IdAndUser_IdAndEstadoOrderByOpenedAtDesc(//elde arriba que se borra por este
             Long companyId,

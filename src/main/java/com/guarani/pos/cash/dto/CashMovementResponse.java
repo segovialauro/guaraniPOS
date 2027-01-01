@@ -19,6 +19,7 @@ public record CashMovementResponse(
         String updatedByUsername,
         LocalDateTime canceledAt,
         String canceledByUsername,
-        String cancellationReason
+        String cancellationReason,
+        String source
 ) {
 }

@@ -211,7 +211,7 @@ public class PurchaseService {
         purchase.setStatus(resolvePurchaseStatus(subtotal, initialPayment));
 
         if (initialPayment.compareTo(BigDecimal.ZERO) > 0) {
-            String paymentMethod = normalizeMethod(request.initialPaymentMethod());
+            String paymentMethod = normalizeMethod(companyId, request.initialPaymentMethod());
             PurchasePayment payment = new PurchasePayment();
             payment.setUser(user);
             payment.setAmount(initialPayment);
@@ -419,7 +419,7 @@ public class PurchaseService {
         PurchasePayment payment = new PurchasePayment();
         payment.setUser(user);
         payment.setAmount(amount);
-        String paymentMethod = normalizeMethod(request.method());
+        String paymentMethod = normalizeMethod(companyId, request.method());
         payment.setMethod(paymentMethod);
         payment.setReference(trimToNull(request.reference()));
         payment.setObservation(trimToNull(request.observation()));
@@ -588,6 +588,7 @@ public class PurchaseService {
         }
 
         CashMovement movement = new CashMovement();
+        movement.setSource("COMPRA");
         movement.setCashSession(cashSession);
         movement.setCompany(cashSession.getCompany());
         movement.setUser(user);
@@ -662,8 +663,11 @@ public class PurchaseService {
         };
     }
 
-    private String normalizeMethod(String method) {
+    private String normalizeMethod(Long companyId, String method) {
         String normalized = method == null || method.isBlank() ? "EFECTIVO" : method.trim().toUpperCase(Locale.ROOT);
+        if ("BANCARD_QR".equals(normalized) && !subscriptionAccessService.getActivePlan(companyId).isAllowBancardQr()) {
+            throw new IllegalArgumentException("El plan no incluye Bancard QR.");
+        }
         if (!ALLOWED_PAYMENT_METHODS.contains(normalized)) {
             throw new IllegalArgumentException("Metodo de pago invalido.");
         }

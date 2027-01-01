@@ -124,6 +124,13 @@ class SaleFlowTest extends PostgresTestBase {
             var partial = new com.guarani.pos.pagare.dto.PagarePaymentRequest(amount(4000),"EFECTIVO",null);
             assertThatThrownBy(() -> debts.registerPayment(2L,1L,note.id(),partial)).isInstanceOf(IllegalArgumentException.class);
             debts.registerPayment(1L,1L,note.id(),partial);
+            var movement = cash.getCurrentMovements(1L,1L).get(0);
+            assertThat(movement.source()).isEqualTo("COBRANZA");
+            assertThatThrownBy(() -> cash.cancelMovement(1L,1L,movement.id(),new CashMovementCancelRequest("Test")))
+                    .hasMessageContaining("vinculado");
+            assertThatThrownBy(() -> cash.updateMovement(1L,1L,movement.id(),
+                    new CashMovementUpdateRequest(CashMovementType.RETIRO,amount(20),"Test")))
+                    .hasMessageContaining("vinculado");
             assertThatThrownBy(() -> sales.cancel(1L,1L,sale.id(),new SaleCancelRequest("Prueba"))).hasMessageContaining("reintegrar");
             refund(sale.id(),1);
             stock(9);
@@ -258,6 +265,16 @@ class SaleFlowTest extends PostgresTestBase {
         db.execute("truncate venta, caja_turno, producto cascade");
         db.update("insert into producto(id,empresa_id,codigo,nombre,precio_venta,stock_actual) values (1,1,'A','Test',10000,10)");
         cash.open(1L, 1L, new CashOpenRequest(amount(5000), null));
+    }
+
+    @Test
+    void historySupportsEitherDateAndIncludesFractionalSeconds() {
+        var day = java.time.LocalDate.of(2026,1,10);
+        db.update("update caja_turno set fecha_apertura='2026-01-10 23:59:59.900'");
+        assertThat(cash.getHistory(1L,day.plusDays(1),null,null)).isEmpty();
+        assertThat(cash.getHistory(1L,null,day.minusDays(1),"ABIERTA")).isEmpty();
+        assertThat(cash.getHistory(1L,day,day,"ABIERTA")).hasSize(1);
+        assertThat(cash.getHistory(2L,null,null,null)).isEmpty();
     }
 
     SaleResponse sell(long user, int units, int paid, int debit) {

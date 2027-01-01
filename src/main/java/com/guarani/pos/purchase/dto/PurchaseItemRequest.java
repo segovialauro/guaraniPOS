@@ -11,10 +11,12 @@ public record PurchaseItemRequest(
 
         @NotNull
         @DecimalMin(value = "0.0", inclusive = false)
+        @jakarta.validation.constraints.Digits(integer = 13, fraction = 2)
         BigDecimal quantity,
 
         @NotNull
         @DecimalMin(value = "0.0", inclusive = false)
+        @jakarta.validation.constraints.Digits(integer = 13, fraction = 2)
         BigDecimal costPrice
 ) {
 }

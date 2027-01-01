@@ -10,6 +10,18 @@ import java.time.LocalDateTime;
 @Entity
 @Table(name = "caja_movimiento")
 public class CashMovement {
+    @Column(name = "origen", nullable = false, updatable = false, length = 20)
+    private String source = "MANUAL";
+
+    public String getSource() { return source; }
+    public void setSource(String source) { this.source = source; }
+
+    public void requireManual() {
+        if (!"MANUAL".equals(source)) {
+            throw new IllegalArgumentException("No se puede modificar un movimiento vinculado a un pago o cobro desde Caja.");
+        }
+    }
+
 
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)

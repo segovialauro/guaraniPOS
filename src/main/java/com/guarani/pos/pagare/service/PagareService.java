@@ -209,6 +209,7 @@ public class PagareService {
                 .orElseThrow(() -> new IllegalArgumentException("Debe abrir su propia caja para registrar este pago en efectivo."));
 
         CashMovement movement = new CashMovement();
+        movement.setSource("COBRANZA");
         movement.setCashSession(cashSession);
         movement.setCompany(cashSession.getCompany());
         movement.setUser(user);

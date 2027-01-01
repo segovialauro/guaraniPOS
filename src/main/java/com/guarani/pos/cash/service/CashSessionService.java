@@ -185,26 +185,11 @@ public class CashSessionService {
 
 	@Transactional(readOnly = true)
 	public List<CashSessionResponse> getHistory(Long companyId, LocalDate from, LocalDate to, String status) {
-		LocalDateTime fromDateTime = from != null ? from.atStartOfDay() : null;
-		LocalDateTime toDateTime = to != null ? to.atTime(23, 59, 59) : null;
-
-		boolean hasStatus = status != null && !status.isBlank();
-		boolean hasFrom = fromDateTime != null;
-		boolean hasTo = toDateTime != null;
-
-		List<CashSession> result;
-
-		if (hasStatus && hasFrom && hasTo) {
-			result = cashSessionRepository.findAllByCompany_IdAndEstadoAndOpenedAtBetweenOrderByOpenedAtDesc(companyId,
-					status, fromDateTime, toDateTime);
-		} else if (hasStatus) {
-			result = cashSessionRepository.findAllByCompany_IdAndEstadoOrderByOpenedAtDesc(companyId, status);
-		} else if (hasFrom && hasTo) {
-			result = cashSessionRepository.findAllByCompany_IdAndOpenedAtBetweenOrderByOpenedAtDesc(companyId,
-					fromDateTime, toDateTime);
-		} else {
-			result = cashSessionRepository.findAllByCompany_IdOrderByOpenedAtDesc(companyId);
+		if (from != null && to != null && from.isAfter(to)) {
+			throw new IllegalArgumentException("La fecha inicial no puede ser posterior a la final.");
 		}
+		var result = cashSessionRepository.history(companyId, status == null || status.isBlank() ? null : status,
+				from == null ? null : from.atStartOfDay(), to == null ? null : to.plusDays(1).atStartOfDay());
 
 		return result.stream().map(this::refreshAndMap).toList();
 	}
@@ -284,8 +269,8 @@ public class CashSessionService {
 			addRow(table, "Tarjeta crédito", formatMoney(report.creditCardSystem()));
 			addRow(table, "QR", formatMoney(report.qrSystem()));
 			addRow(table, "Total sistema", formatMoney(report.totalSystem()));
-			addRow(table, "Ingresos manuales", formatMoney(report.manualIncomeTotal()));
-			addRow(table, "Retiros manuales", formatMoney(report.manualWithdrawalTotal()));
+			addRow(table, "Otros ingresos", formatMoney(report.manualIncomeTotal()));
+			addRow(table, "Retiros", formatMoney(report.manualWithdrawalTotal()));
 			addRow(table, "Efectivo esperado", formatMoney(report.expectedCash()));
 			addRow(table, "Efectivo contado", formatMoney(report.cashCounted()));
 			addRow(table, "Diferencia", formatMoney(report.difference()));
@@ -373,6 +358,7 @@ public class CashSessionService {
 		CashMovement movement = cashMovementRepository.findByIdAndCompany_Id(movementId, companyId)
 				.orElseThrow(() -> new IllegalArgumentException("Movimiento no encontrado."));
 
+		movement.requireManual();
 		if (!"ABIERTA".equalsIgnoreCase(movement.getCashSession().getEstado())) {
 			throw new IllegalArgumentException("Solo se pueden editar movimientos de una caja abierta.");
 		}
@@ -402,6 +388,7 @@ public class CashSessionService {
 		CashMovement movement = cashMovementRepository.findByIdAndCompany_Id(movementId, companyId)
 				.orElseThrow(() -> new IllegalArgumentException("Movimiento no encontrado."));
 
+		movement.requireManual();
 		if (!"ABIERTA".equalsIgnoreCase(movement.getCashSession().getEstado())) {
 			throw new IllegalArgumentException("Solo se pueden anular movimientos de una caja abierta.");
 		}
@@ -489,7 +476,7 @@ public class CashSessionService {
 
 		return new CashMovementResponse(m.getId(), m.getCashSession().getId(), m.getCreatedAt(), m.getType(),
 				m.getAmount(), m.getDescription(), username, m.getStatus(), m.getUpdatedAt(), updatedByUsername,
-				m.getCanceledAt(), canceledByUsername, m.getCancellationReason());
+				m.getCanceledAt(), canceledByUsername, m.getCancellationReason(), m.getSource());
 	}
 
 }

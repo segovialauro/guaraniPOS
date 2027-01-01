@@ -9,6 +9,7 @@ import java.math.BigDecimal;
 
 public record CashMovementUpdateRequest(
         @NotNull CashMovementType type,
+        @jakarta.validation.constraints.Digits(integer = 13, fraction = 2)
         @NotNull @DecimalMin(value = "0.01") BigDecimal amount,
         @Size(max = 500) String description
 ) {

@@ -187,6 +187,15 @@ class AccessTest extends PostgresTestBase {
         Long purchase = db.queryForObject("select id from compra where empresa_id=? and invoice_number='FC7'",Long.class,id);
         String url = "/api/compras/"+purchase+"/pagos";
         String payment = "{\"method\":\"TRANSFERENCIA\",\"amount\":40}";
+        Long planId = db.queryForObject("select plan_id from suscripcion_empresa where company_id=?",Long.class,id);
+        Boolean allowed = db.queryForObject("select allow_bancard_qr from suscripcion_plan where id=?",Boolean.class,planId);
+        db.update("update suscripcion_plan set allow_bancard_qr=false where id=?",planId);
+        try {
+            http.perform(post(url).header("Authorization",admin).contentType("application/json")
+                    .content(payment.replace("TRANSFERENCIA","BANCARD_QR"))).andExpect(status().is4xxClientError());
+        } finally {
+            db.update("update suscripcion_plan set allow_bancard_qr=? where id=?",allowed,planId);
+        }
         http.perform(post(url).header("Authorization",other).contentType("application/json").content(payment))
                 .andExpect(status().is4xxClientError());
         http.perform(post(url).header("Authorization",admin).contentType("application/json").content(payment))

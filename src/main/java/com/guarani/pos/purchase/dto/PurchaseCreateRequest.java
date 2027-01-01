@@ -30,6 +30,7 @@ public record PurchaseCreateRequest(
 
         @NotNull
         @DecimalMin(value = "0.0", inclusive = true)
+        @jakarta.validation.constraints.Digits(integer = 13, fraction = 2)
         BigDecimal initialPayment,
 
         @Size(max = 30)
