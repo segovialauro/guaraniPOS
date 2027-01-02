@@ -53,7 +53,7 @@ public class FinanceService {
     public record Horizon(String period, BigDecimal receivable, BigDecimal payable, BigDecimal net) {}
     public record Report(LocalDate today, List<Month> months, List<Product> products, Inventory inventory,
                          List<Horizon> forecast, List<Expense> expenses, ExpensePlans.Settings settings,
-                         List<TreasuryService.Account> accounts) {}
+                         List<TreasuryService.Account> accounts, CashProjection projection) {}
 
     @Transactional
     public void register(long company,long user,ExpenseRequest request) {
@@ -169,14 +169,18 @@ public class FinanceService {
         order by sum(revenue-cost) desc,producto_id limit 8
         """;
 
-    private static final String FORECAST = """
+    static final String BALANCES = """
         with balances as (
           select fecha_vencimiento due, saldo incoming, 0 outgoing from pagare
             where empresa_id=? and saldo>0 and estado not in ('PAGADO','ANULADO','REFINANCIADO')
           union all
           select due_date,0,balance from compra
             where empresa_id=? and balance>0 and status in ('PENDIENTE','PARCIAL')
-        ), buckets as (
+        )
+        """;
+
+    private static final String FORECAST = BALANCES + """
+        , buckets as (
           select *,case when due is null then 5 when due<as_of then 0 when due<=as_of+7 then 1
             when due<=as_of+15 then 2 when due<=as_of+30 then 3 else 4 end bucket
           from balances cross join (select cast(? as date) as as_of) params
@@ -227,6 +231,11 @@ public class FinanceService {
                 """,(rs,n)->new Expense(rs.getLong(1),rs.getObject(2,LocalDate.class),rs.getString(3),
                 rs.getString(4),rs.getBigDecimal(5),rs.getBoolean(6),rs.getString(7),rs.getString(8),
                 rs.getObject(9,Long.class),rs.getString(10)),company,start,start.plusMonths(1));
-        return new Report(today,months,products,inventory,forecast,expenses,plans.settings(company,start),treasury.accounts(company));
+        var accounts=treasury.accounts(company);
+        var banks=accounts.stream().map(TreasuryService.Account::balance).reduce(BigDecimal.ZERO,BigDecimal::add);
+        var physical=cash.getHistory(company,null,null,"ABIERTA").stream()
+                .map(s->s.expectedCash()).reduce(BigDecimal.ZERO,BigDecimal::add);
+        var projection=CashProjection.load(db,plans,company,today,banks,physical);
+        return new Report(today,months,products,inventory,forecast,expenses,plans.settings(company,start),accounts,projection);
     }
 }

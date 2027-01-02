@@ -364,6 +364,38 @@ class SaleFlowTest extends PostgresTestBase {
     @Autowired PosSettlements pos;
 
     @Test
+    void cashForecastSeparatesUnsettledMoneyAndDetectsShortfall() {
+        var today=java.time.LocalDate.now(java.time.ZoneId.of("America/Asuncion"));
+        var month=java.time.YearMonth.from(today);
+        treasury.create(1,1,new TreasuryService.NewAccount("A","Banco","1234",amount(1000)));
+        long account=treasury.accounts(1).get(0).id();
+        pos.configure(1,1,new PosSettlements.Rule(PosSettlements.Method.TARJETA_DEBITO,account,amount(2)));
+        sell(1,1,0,10000);
+        var id=db.queryForObject("""
+            insert into gasto_recurrente(empresa_id,categoria,concepto,monto,inicio)
+            values(1,'OTROS','Proyección',8000,?) returning id
+            """,Long.class,today.plusDays(8));
+        try {
+            var projection=finance.report(1,month.minusMonths(1)).projection();
+            assertThat(projection.periods()).extracting(p->p.days()).containsExactly(7,15,30,90);
+            assertThat(projection.opening()).isEqualByComparingTo("6000");
+            assertThat(projection.periods().get(0).closing()).isEqualByComparingTo("6000");
+            assertThat(projection.periods().get(1).closing()).isEqualByComparingTo("-2000");
+            assertThat(projection.periods().get(1).withPos()).isEqualByComparingTo("7800");
+            assertThat(projection.firstDeficit()).isEqualTo(today.plusDays(8));
+            assertThat(projection.periods().get(3).expenses()).isEqualByComparingTo("24000");
+            assertThat(finance.report(2,month).projection().pendingCredits()).isZero();
+            pos.settle(1,1,new PosSettlements.Match(List.of(pos.panel(1).pending().get(0).id()),"ABC",amount(9800)));
+            var after=finance.report(1,month).projection();
+            assertThat(after.pendingCredits()).isZero();
+            assertThat(after.periods().get(1).closing()).isEqualByComparingTo("7800");
+            assertThat(after.periods().get(1).withPos()).isEqualByComparingTo("7800");
+        } finally {
+            db.update("delete from gasto_recurrente where id=?",id);
+        }
+    }
+
+    @Test
     void statementReviewAndAtomicConfirmation() {
         treasury.create(1,1,new TreasuryService.NewAccount("A","Banco","1234",amount(0)));
         long account=treasury.accounts(1).get(0).id();
