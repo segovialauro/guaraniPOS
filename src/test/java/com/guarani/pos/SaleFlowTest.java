@@ -364,6 +364,31 @@ class SaleFlowTest extends PostgresTestBase {
     @Autowired PosSettlements pos;
 
     @Test
+    void statementReviewAndAtomicConfirmation() {
+        treasury.create(1,1,new TreasuryService.NewAccount("A","Banco","1234",amount(0)));
+        long account=treasury.accounts(1).get(0).id();
+        pos.configure(1,1,new PosSettlements.Rule(PosSettlements.Method.TARJETA_DEBITO,account,amount(2)));
+        sell(1,1,0,10000);
+        sell(1,1,0,10000);
+        var file=new org.springframework.mock.web.MockMultipartFile("file","test.csv","text/csv",
+            "Fecha;Referencia;Importe\n01/01/2027;AB;9.800,00\n2027-01-02;CD;9800".getBytes());
+        var lines=com.guarani.pos.treasury.BankStatement.read(file);
+        var data=pos.preview(1,account,lines);
+        assertThat(data.rows().get(0).status()).isEqualTo("Varias opciones");
+        assertThatThrownBy(()->pos.preview(2,account,lines)).hasMessageContaining("Cuenta");
+        var first=new PosSettlements.Pick(2,List.of(data.payments().get(0).id()));
+        var second=new PosSettlements.Pick(3,List.of(data.payments().get(1).id()));
+        assertThatThrownBy(()->pos.confirm(1,1,account,lines,List.of(first,new PosSettlements.Pick(3,first.ids()))))
+            .hasMessageContaining("repetido");
+        assertThat(treasury.accounts(1).get(0).balance()).isZero();
+        pos.confirm(1,1,account,lines,List.of(first,second));
+        assertThat(treasury.accounts(1).get(0).balance()).isEqualByComparingTo("19600");
+        assertThat(pos.panel(1).history().get(0).bankDate()).hasToString("2027-01-02");
+        assertThat(pos.preview(1,account,lines).rows()).allMatch(r->r.suggested()==null);
+        assertThatThrownBy(()->pos.confirm(1,1,account,lines,List.of(first))).hasMessageContaining("registrada");
+    }
+
+    @Test
     void settleMixedSalesAndReverseOnlyTheRefundedPart() {
         treasury.create(1,1,new TreasuryService.NewAccount("A","Banco","1234",amount(0)));
         long account=treasury.accounts(1).get(0).id();

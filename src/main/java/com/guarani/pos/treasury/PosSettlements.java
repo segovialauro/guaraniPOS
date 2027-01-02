@@ -29,7 +29,7 @@ public class PosSettlements {
                        @NotNull @PositiveOrZero @Digits(integer=2,fraction=2) BigDecimal rate) {}
     public record Pending(long id,String sale,String method,String reference,long account,
                           BigDecimal rate,BigDecimal gross,BigDecimal fee) {}
-    public record Batch(long id,OffsetDateTime date,long account,String reference,String sales,
+    public record Batch(long id,OffsetDateTime date,java.time.LocalDate bankDate,long account,String reference,String sales,
                         BigDecimal gross,BigDecimal fee) {}
     public record Panel(List<Rule> rules,List<Pending> pending,List<Batch> history) {}
     public record Match(@NotEmpty @Size(max=500) List<@NotNull Long> ids,
@@ -80,11 +80,11 @@ public class PosSettlements {
     public Panel panel(long company) {
         var history=db.query("""
             select m.id,m.fecha,coalesce(m.destino,m.origen),m.referencia,
-                string_agg(distinct v.numero_operacion, ', '),sum(l.bruto),sum(l.comision)
+                string_agg(distinct v.numero_operacion, ', '),sum(l.bruto),sum(l.comision),m.fecha_extracto
             from tesoreria_movimiento m join pos_liquidacion l on l.movimiento_id=m.id
             join venta_pago p on p.id=l.pago_id join venta v on v.id=p.venta_id and v.empresa_id=m.empresa_id
             where m.empresa_id=? group by m.id order by m.id desc limit 30
-            """,(r,n)->new Batch(r.getLong(1),r.getObject(2,OffsetDateTime.class),r.getLong(3),
+            """,(r,n)->new Batch(r.getLong(1),r.getObject(2,OffsetDateTime.class),r.getObject(8,java.time.LocalDate.class),r.getLong(3),
                 r.getString(4),r.getString(5),r.getBigDecimal(6),r.getBigDecimal(7)),company);
         return new Panel(rules(company),pending(company),history);
     }
@@ -111,9 +111,14 @@ public class PosSettlements {
               and lower(trim(referencia))=lower(?))
             """,Boolean.class,company,account,account,ref))
             throw new IllegalArgumentException("La referencia ya figura en esta cuenta.");
+        post(company,user,account,rows,net,ref,null);
+    }
+
+    private void post(long company,long user,long account,List<Pending> rows,BigDecimal net,String ref,java.time.LocalDate date) {
         boolean credit=net.signum()>0;
         long movement=treasury.post(company,user,credit?"INGRESO":"EGRESO",credit?null:account,
             credit?account:null,net.abs(),credit?"Acreditación POS":"Reversión POS",ref,UUID.randomUUID(),null,null);
+        if(date!=null) db.update("update tesoreria_movimiento set fecha_extracto=? where id=?",date,movement);
         db.batchUpdate("insert into pos_liquidacion(movimiento_id,pago_id,bruto,comision) values (?,?,?,?)",
             rows,100,(ps,row)->{
                 ps.setLong(1,movement);
@@ -121,5 +126,75 @@ public class PosSettlements {
                 ps.setBigDecimal(3,row.gross());
                 ps.setBigDecimal(4,row.fee());
             });
+    }
+
+    public record Suggestion(BankStatement.Line line,String status,List<Long> suggested) {}
+    public record Preview(List<Suggestion> rows,List<Pending> payments) {}
+    public record Pick(int row,List<Long> ids) {}
+
+    private static String key(String s) { return s.strip().toLowerCase(Locale.ROOT); }
+    private static BigDecimal net(Pending p) { return p.gross().subtract(p.fee()); }
+
+    @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ)
+    public Preview preview(long company,long account,List<BankStatement.Line> lines) {
+        treasury.find(company,account);
+        var payments=pending(company).stream().filter(p->p.account()==account).toList();
+        var refs=new HashSet<String>();
+        var duplicates=new HashSet<String>();
+        for(var l:lines) if(!refs.add(key(l.reference()))) duplicates.add(key(l.reference()));
+        var existing=new HashSet<>(db.queryForList("""
+                select lower(trim(referencia)) from tesoreria_movimiento
+                where empresa_id=? and (destino=? or origen=?) and lower(trim(referencia))=any(?)
+                """,String.class,company,account,account,refs.toArray(String[]::new)));
+        var rows=new ArrayList<Suggestion>();
+        for(var l:lines) {
+            String ref=key(l.reference());
+            if(existing.contains(ref) || duplicates.contains(ref)) {
+                rows.add(new Suggestion(l,existing.contains(ref)?"Ya registrada":"Referencia repetida",null));
+                continue;
+            }
+            var sameRef=payments.stream().filter(p->p.gross().signum()==l.amount().signum()
+                && (ref.equals(key(p.sale())) || p.reference()!=null && ref.equals(key(p.reference())))).toList();
+            var sameNet=payments.stream().filter(p->net(p).compareTo(l.amount())==0).toList();
+            if(!sameRef.isEmpty() && sameRef.stream().map(PosSettlements::net).reduce(BigDecimal.ZERO,BigDecimal::add).compareTo(l.amount())==0)
+                rows.add(new Suggestion(l,"Referencia y neto",sameRef.stream().map(Pending::id).toList()));
+            else if(!sameRef.isEmpty()) rows.add(new Suggestion(l,"Referencia con diferencia",List.of()));
+            else if(sameNet.size()==1) rows.add(new Suggestion(l,"Solo importe",List.of(sameNet.get(0).id())));
+            else rows.add(new Suggestion(l,sameNet.isEmpty()?"Sin coincidencia":"Varias opciones",List.of()));
+        }
+        return new Preview(rows,payments);
+    }
+
+    @Transactional
+    public void confirm(long company,long user,long account,List<BankStatement.Line> lines,List<Pick> picks) {
+        companies.lockForOperations(company);
+        var data=preview(company,account,lines);
+        var remaining=new HashMap<Long,Pending>();
+        data.payments().forEach(p->remaining.put(p.id(),p));
+        var selected=new HashMap<Integer,List<Long>>();
+        if(picks.isEmpty() || picks.size()>500) throw new IllegalArgumentException("Seleccioná entre 1 y 500 filas.");
+        for(var pick:picks) {
+            if(pick==null || pick.ids()==null || pick.ids().isEmpty() || pick.ids().size()>500 ||
+                selected.put(pick.row(),pick.ids())!=null)
+                throw new IllegalArgumentException("Selección de filas inválida.");
+        }
+        for(var suggestion:data.rows()) {
+            var line=suggestion.line();
+            var ids=selected.remove(line.row());
+            if(ids==null) continue;
+            if(suggestion.suggested()==null) throw new IllegalArgumentException("Referencia repetida o ya registrada en fila "+line.row());
+            var rows=new ArrayList<Pending>();
+            for(Long id:ids) {
+                var p=remaining.remove(id);
+                if(p==null || p.gross().signum()!=line.amount().signum())
+                    throw new IllegalArgumentException("Cobro repetido o no disponible en fila "+line.row());
+                rows.add(p);
+            }
+            var total=rows.stream().map(PosSettlements::net).reduce(BigDecimal.ZERO,BigDecimal::add);
+            if(total.compareTo(line.amount())!=0)
+                throw new IllegalArgumentException("El neto cambió o no coincide en fila "+line.row());
+            post(company,user,account,rows,total,line.reference(),line.date());
+        }
+        if(!selected.isEmpty()) throw new IllegalArgumentException("La selección no corresponde al archivo.");
     }
 }

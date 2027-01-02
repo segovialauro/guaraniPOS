@@ -22,6 +22,19 @@ public class TreasuryController {
         return pos.panel(SecurityUtils.getCurrentCompanyId());
     }
 
+    @PostMapping("/pos/extracto")
+    public PosSettlements.Preview preview(@RequestParam long account,
+            @RequestParam("file") org.springframework.web.multipart.MultipartFile file) {
+        return pos.preview(SecurityUtils.getCurrentCompanyId(),account,BankStatement.read(file));
+    }
+
+    @PostMapping("/pos/extracto/confirmar")
+    public void confirm(@RequestParam long account,
+            @RequestParam("file") org.springframework.web.multipart.MultipartFile file,
+            @RequestPart("picks") List<PosSettlements.Pick> picks) {
+        pos.confirm(SecurityUtils.getCurrentCompanyId(),SecurityUtils.getCurrentUserId(),account,BankStatement.read(file),picks);
+    }
+
     @PutMapping("/pos/medios")
     public void configure(@Valid @RequestBody PosSettlements.Rule rule) {
         pos.configure(SecurityUtils.getCurrentCompanyId(),SecurityUtils.getCurrentUserId(),rule);
