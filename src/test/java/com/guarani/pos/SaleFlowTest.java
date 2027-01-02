@@ -1,6 +1,7 @@
 package com.guarani.pos;
 
 import com.guarani.pos.treasury.TreasuryService;
+import com.guarani.pos.treasury.PosSettlements;
 import java.util.UUID;
 import com.guarani.pos.cash.dto.*;
 import com.guarani.pos.cash.model.CashMovementType;
@@ -360,6 +361,37 @@ class SaleFlowTest extends PostgresTestBase {
     }
 
     @Autowired TreasuryService treasury;
+    @Autowired PosSettlements pos;
+
+    @Test
+    void settleMixedSalesAndReverseOnlyTheRefundedPart() {
+        treasury.create(1,1,new TreasuryService.NewAccount("A","Banco","1234",amount(0)));
+        long account=treasury.accounts(1).get(0).id();
+        var method=PosSettlements.Method.TARJETA_DEBITO;
+        pos.configure(1,1,new PosSettlements.Rule(method,account,amount(2)));
+        var sale=sell(1,2,10000,10000);
+        pos.configure(1,1,new PosSettlements.Rule(method,account,amount(3)));
+        sell(1,1,0,10000);
+        var ids=pos.panel(1).pending().stream().map(PosSettlements.Pending::id).toList();
+        assertThat(ids).hasSize(2);
+        assertThat(pos.panel(2).pending()).isEmpty();
+        assertThat(treasury.accounts(1).get(0).balance()).isZero();
+        assertThatThrownBy(()->pos.settle(1,1,new PosSettlements.Match(ids,"A",amount(20000))))
+            .hasMessageContaining("neto");
+        var match=new PosSettlements.Match(ids,"A",amount(19500));
+        pos.settle(1,1,match);
+        assertThatThrownBy(()->pos.settle(1,1,match)).hasMessageContaining("pendientes");
+        assertThat(pos.panel(1).history().get(0).fee()).isEqualByComparingTo("500");
+        refund(sale.id(),1);
+        var reversal=List.of(pos.panel(1).pending().get(0).id());
+        assertThatThrownBy(()->pos.settle(1,1,new PosSettlements.Match(reversal,"a",amount(-4900))))
+            .hasMessageContaining("referencia");
+        pos.settle(1,1,new PosSettlements.Match(reversal,"B",amount(-4900)));
+        assertThat(pos.panel(1).pending()).isEmpty();
+        assertThat(treasury.accounts(1).get(0).balance()).isEqualByComparingTo("14600");
+        assertThat(finance.report(1,java.time.YearMonth.now(java.time.ZoneId.of("America/Asuncion")))
+            .months().get(0).processorFees()).isEqualByComparingTo("400");
+    }
 
     @Test
     void transfersConserveMoneyAndExpensesReverseInTheirOwnAccount() {

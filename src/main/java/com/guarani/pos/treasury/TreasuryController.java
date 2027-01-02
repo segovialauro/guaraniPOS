@@ -10,7 +10,27 @@ import org.springframework.web.bind.annotation.*;
 public class TreasuryController {
     private final TreasuryService service;
 
-    public TreasuryController(TreasuryService service) { this.service=service; }
+    private final PosSettlements pos;
+
+    public TreasuryController(TreasuryService service,PosSettlements pos) {
+        this.service=service;
+        this.pos=pos;
+    }
+
+    @GetMapping("/pos")
+    public PosSettlements.Panel pos() {
+        return pos.panel(SecurityUtils.getCurrentCompanyId());
+    }
+
+    @PutMapping("/pos/medios")
+    public void configure(@Valid @RequestBody PosSettlements.Rule rule) {
+        pos.configure(SecurityUtils.getCurrentCompanyId(),SecurityUtils.getCurrentUserId(),rule);
+    }
+
+    @PostMapping("/pos")
+    public void settle(@Valid @RequestBody PosSettlements.Match match) {
+        pos.settle(SecurityUtils.getCurrentCompanyId(),SecurityUtils.getCurrentUserId(),match);
+    }
 
     @GetMapping
     public TreasuryService.Summary summary() {

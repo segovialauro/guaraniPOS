@@ -47,7 +47,7 @@ public class FinanceService {
                           String method,String receipt,Long recurringId,String account) {}
     public record Product(String code, String name, BigDecimal quantity, BigDecimal sales, BigDecimal profit, BigDecimal margin) {}
     public record Month(String month, BigDecimal sales, BigDecimal cost, long missing, BigDecimal gross, BigDecimal margin,
-                        BigDecimal expenses, BigDecimal commissions, BigDecimal result,
+                        BigDecimal expenses, BigDecimal commissions, BigDecimal processorFees, BigDecimal result,
                         BigDecimal collected, BigDecimal supplierPayments, BigDecimal commissionsPaid, BigDecimal outflow, BigDecimal flow) {}
     public record Inventory(BigDecimal value, long unpriced, long negative) {}
     public record Horizon(String period, BigDecimal receivable, BigDecimal payable, BigDecimal net) {}
@@ -156,7 +156,9 @@ public class FinanceService {
           (select coalesce(sum(a.amount),0) from compra_pago a join compra c on c.id=a.compra_id
             where c.empresa_id=? and c.status<>'ANULADA' and a.created_at>=m.lo and a.created_at<m.hi),
           (select coalesce(sum(c.importe),0) from comision_pago c where c.empresa_id=?
-            and c.fecha>=m.lo at time zone 'UTC' and c.fecha<m.hi at time zone 'UTC')
+            and c.fecha>=m.lo at time zone 'UTC' and c.fecha<m.hi at time zone 'UTC'),
+          (select coalesce(sum(lq.comision),0) from pos_liquidacion lq join tesoreria_movimiento t on t.id=lq.movimiento_id
+            where t.empresa_id=? and t.fecha>=m.lo at time zone 'UTC' and t.fecha<m.hi at time zone 'UTC')
         from months m left join lines l on l.start_date=m.start_date
         group by m.start_date,m.end_date,m.lo,m.hi order by m.start_date desc
         """;
@@ -201,11 +203,12 @@ public class FinanceService {
             var suppliers=rs.getBigDecimal(8);
             var paid=rs.getBigDecimal(9);
             var gross=missing==0 ? sales.subtract(cost) : null;
-            var result=gross==null ? null : gross.subtract(expenses).subtract(commissions);
-            var outflow=expenses.add(suppliers).add(paid);
+            var fees=rs.getBigDecimal(10);
+            var result=gross==null ? null : gross.subtract(expenses).subtract(commissions).subtract(fees);
+            var outflow=expenses.add(suppliers).add(paid).add(fees);
             return new Month(YearMonth.from(rs.getObject(1,LocalDate.class)).toString(),sales,missing==0?cost:null,
-                    missing,gross,percent(gross,sales),expenses,commissions,result,collected,suppliers,paid,outflow,collected.subtract(outflow));
-        },start.minusMonths(5),start,company,company,company,company,company,company,company);
+                    missing,gross,percent(gross,sales),expenses,commissions,fees,result,collected,suppliers,paid,outflow,collected.subtract(outflow));
+        },start.minusMonths(5),start,company,company,company,company,company,company,company,company);
         var products=db.query(TOP,(rs,n)->new Product(rs.getString(1),rs.getString(2),rs.getBigDecimal(3),
                 rs.getBigDecimal(4),rs.getBigDecimal(5),percent(rs.getBigDecimal(5),rs.getBigDecimal(4))),start,start,company);
         var inventory=db.queryForObject("""

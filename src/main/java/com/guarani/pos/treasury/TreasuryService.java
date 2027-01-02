@@ -53,7 +53,7 @@ public class TreasuryService {
                         r.getLong("ultimo")),company);
     }
 
-    private Account find(long company,long id) {
+    Account find(long company,long id) {
         return accounts(company).stream().filter(a->a.id()==id).findFirst()
                 .orElseThrow(()->new IllegalArgumentException("Cuenta no disponible."));
     }
@@ -111,7 +111,7 @@ public class TreasuryService {
     }
 
     // All writers hold the same company lock as cash closure and expense registration.
-    private void post(long company,long user,String type,Long source,Long target,BigDecimal amount,
+    long post(long company,long user,String type,Long source,Long target,BigDecimal amount,
                       String description,String reference,UUID key,Long cashId,Long expense) {
         var from=source==null?null:find(company,source);
         var to=target==null?null:find(company,target);
@@ -123,6 +123,7 @@ public class TreasuryService {
                 """,Long.class,company,user,type,source,target,amount,description,reference,key,cashId,expense);
         audit.record(company,user,"Movimiento bancario",type+" #"+id,
                 balances(from,to,BigDecimal.ZERO),balances(from,to,amount),description+" · Gs. "+amount);
+        return id;
     }
 
     private String balances(Account from,Account to,BigDecimal amount) {

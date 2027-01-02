@@ -89,6 +89,7 @@ public class SaleService {
 
     private final SaleRepository saleRepository;
     private final SalePaymentRepository salePaymentRepository;
+    private final com.guarani.pos.treasury.PosSettlements settlements;
     private final ProductRepository productRepository;
     private final CustomerRepository customerRepository;
     private final CompanyRepository companyRepository;
@@ -103,6 +104,7 @@ public class SaleService {
     public SaleService(ActionLog audit, SaleRepository saleRepository,
                        com.guarani.pos.pagare.service.PagareService receivables,
                        SalePaymentRepository salePaymentRepository,
+                       com.guarani.pos.treasury.PosSettlements settlements,
                        ProductRepository productRepository,
                        CustomerRepository customerRepository,
                        CompanyRepository companyRepository,
@@ -116,6 +118,7 @@ public class SaleService {
         this.audit = audit;
         this.saleRepository = saleRepository;
         this.salePaymentRepository = salePaymentRepository;
+        this.settlements = settlements;
         this.receivables = receivables;
         this.productRepository = productRepository;
         this.customerRepository = customerRepository;
@@ -478,6 +481,7 @@ public class SaleService {
             electronicInvoiceService.createDraftForSale(saved, config);
         }
         salePaymentRepository.flush();
+        settlements.capture(companyId, saved.getId());
         if (terms != null && terms.deposit().signum()>0) salePaymentRepository.refreshOpenTotals(cashSession);
         long action = audit.record(companyId, userId, "Venta registrada", saved.getNumeroOperacion(), null,
                 "Total: " + saved.getTotal(), null);
