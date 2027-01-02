@@ -1,5 +1,7 @@
 package com.guarani.pos;
 
+import com.guarani.pos.treasury.TreasuryService;
+import java.util.UUID;
 import com.guarani.pos.cash.dto.*;
 import com.guarani.pos.cash.model.CashMovementType;
 import com.guarani.pos.cash.service.CashSessionService;
@@ -263,7 +265,7 @@ class SaleFlowTest extends PostgresTestBase {
     void setup() {
         assertThat(db.queryForObject("select current_schema()", String.class)).isEqualTo(SCHEMA);
         db.execute("truncate auditoria_accion, alerta_config cascade");
-        db.execute("truncate venta, caja_turno, producto cascade");
+        db.execute("truncate venta, caja_turno, producto, tesoreria_cuenta cascade");
         db.update("insert into producto(id,empresa_id,codigo,nombre,precio_venta,stock_actual) values (1,1,'A','Test',10000,10)");
         cash.open(1L, 1L, new CashOpenRequest(amount(5000), null));
     }
@@ -357,11 +359,52 @@ class SaleFlowTest extends PostgresTestBase {
         assertThat(cash.getCurrent(1L, 1L).totalSystem()).isZero();
     }
 
+    @Autowired TreasuryService treasury;
+
+    @Test
+    void transfersConserveMoneyAndExpensesReverseInTheirOwnAccount() {
+        treasury.create(1,1,new TreasuryService.NewAccount("A","Banco","1234",amount(2000)));
+        treasury.create(1,1,new TreasuryService.NewAccount("B","Banco","5678",amount(0)));
+        var accounts=treasury.accounts(1);
+        long a=accounts.get(0).id(), b=accounts.get(1).id();
+        var deposit=new TreasuryService.Movement(TreasuryService.Type.DEPOSITO,null,a,amount(3000),"Depósito",null,UUID.randomUUID());
+        treasury.move(1,1,deposit);
+        treasury.move(1,1,deposit);
+        assertThat(treasury.summary(1,1).cash()).isEqualByComparingTo("2000");
+        assertThat(treasury.summary(1,1).total()).isEqualByComparingTo("7000");
+        assertThatThrownBy(()->treasury.move(1,1,new TreasuryService.Movement(TreasuryService.Type.DEPOSITO,
+                null,a,amount(3000),"Sin saldo",null,UUID.randomUUID()))).isInstanceOf(IllegalArgumentException.class);
+        treasury.move(1,1,new TreasuryService.Movement(TreasuryService.Type.TRANSFERENCIA,a,b,amount(4000),"Pase",null,UUID.randomUUID()));
+        assertThatThrownBy(()->treasury.move(1,1,new TreasuryService.Movement(TreasuryService.Type.RETIRO,
+                a,null,amount(2000),"Sin saldo",null,UUID.randomUUID()))).isInstanceOf(IllegalArgumentException.class);
+        assertThat(treasury.summary(1,1).cash()).isEqualByComparingTo("2000");
+        treasury.move(1,1,new TreasuryService.Movement(TreasuryService.Type.RETIRO,b,null,amount(500),"Caja",null,UUID.randomUUID()));
+        assertThat(treasury.summary(1,1).total()).isEqualByComparingTo("7000");
+        assertThat(treasury.summary(1,1).myCash()).isEqualByComparingTo("2500");
+        var today=java.time.LocalDate.now(java.time.ZoneId.of("America/Asuncion"));
+        var req=new com.guarani.pos.dashboard.service.FinanceService.ExpenseRequest(
+                today,"SERVICIOS","Red",amount(1000),UUID.randomUUID(),"BANCO",null,null,b);
+        finance.register(1,1,req);
+        finance.register(1,1,req);
+        assertThat(treasury.summary(1,1).total()).isEqualByComparingTo("6000");
+        var expense=finance.report(1,java.time.YearMonth.from(today)).expenses().get(0);
+        assertThat(expense.account()).isEqualTo("B");
+        finance.cancel(1,1,expense.id());
+        assertThat(treasury.accounts(1).get(1).balance()).isEqualByComparingTo("3500");
+        assertThat(treasury.history(1,null,null).items()).hasSize(5);
+        var last=treasury.accounts(1).get(1).lastId();
+        assertThatThrownBy(()->treasury.review(1,1,new TreasuryService.Review(b,0L,amount(3500),null,UUID.randomUUID())))
+                .isInstanceOf(IllegalArgumentException.class);
+        treasury.review(1,1,new TreasuryService.Review(b,last,amount(3200),"Comisión pendiente",UUID.randomUUID()));
+        assertThat(treasury.checks(1,b).get(0).difference()).isEqualByComparingTo("-300");
+        assertThat(treasury.summary(1,1).total()).isEqualByComparingTo("7000");
+    }
+
     @Test
     void expensesAffectOnlyTheirOriginalOpenSession() {
         var today = java.time.LocalDate.now(java.time.ZoneId.of("America/Asuncion"));
         var payment = new com.guarani.pos.dashboard.service.FinanceService.ExpenseRequest(
-                today,"SERVICIOS","Luz",amount(1200),java.util.UUID.randomUUID(),"CAJA","FC-1",null);
+                today,"SERVICIOS","Luz",amount(1200),java.util.UUID.randomUUID(),"CAJA","FC-1",null,null);
         finance.register(1,1,payment);
         finance.register(1,1,payment);
         assertThat(cash.getCurrent(1L,1L).expectedCash()).isEqualByComparingTo("3800");
@@ -374,7 +417,7 @@ class SaleFlowTest extends PostgresTestBase {
         finance.cancel(1,1,item.id());
         assertThat(cash.getCurrent(1L,1L).expectedCash()).isEqualByComparingTo("5000");
         finance.register(1,1,new com.guarani.pos.dashboard.service.FinanceService.ExpenseRequest(
-                today,"SERVICIOS","Agua",amount(500),java.util.UUID.randomUUID(),"CAJA",null,null));
+                today,"SERVICIOS","Agua",amount(500),java.util.UUID.randomUUID(),"CAJA",null,null,null));
         long id = finance.report(1,java.time.YearMonth.from(today)).expenses().get(0).id();
         cash.close(1L,1L,new CashCloseRequest(amount(4500),null));
         assertThatThrownBy(() -> finance.cancel(1,1,id)).hasMessageContaining("cerrada");

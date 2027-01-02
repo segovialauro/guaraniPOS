@@ -45,6 +45,7 @@ public class SecurityConfig {
                         .requestMatchers("/api/auth/login", "/api/auth/quick-pin", "/api/health", "/api/public/**").permitAll()
                         .requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
                 .requestMatchers("/api/auditoria", "/api/auditoria/**").hasAnyRole("ADMIN_EMPRESA","SUPER_ADMIN")
+                .requestMatchers("/api/tesoreria", "/api/tesoreria/**").hasAnyRole("ADMIN_EMPRESA","SUPER_ADMIN")
                 .requestMatchers("/api/dashboard/finanzas", "/api/dashboard/finanzas/**").hasAnyRole("ADMIN_EMPRESA","SUPER_ADMIN")
                 .requestMatchers("/api/cobranzas/*/refinanciar").hasAnyRole("ADMIN_EMPRESA","SUPER_ADMIN")
                 .requestMatchers(HttpMethod.PUT, "/api/pagares/credito/*").hasAnyRole("ADMIN_EMPRESA","SUPER_ADMIN")

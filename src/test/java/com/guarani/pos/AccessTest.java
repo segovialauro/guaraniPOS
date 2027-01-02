@@ -56,6 +56,30 @@ class AccessTest extends PostgresTestBase {
     }
 
     @Test
+    void treasuryRequiresAdminAndScopesAccountIds() throws Exception {
+        long id=company("bancos");
+        company("otroban");
+        String owner=countAdmin("bancos"), other=countAdmin("otroban");
+        cashier(id);
+        String path="/api/tesoreria";
+        http.perform(get(path).header("Authorization",token("bancos"))).andExpect(status().isForbidden());
+        http.perform(post(path+"/cuentas").header("Authorization",owner).contentType("application/json")
+                .content("{\"name\":\"Local\",\"bank\":\"Banco\",\"opening\":100}")).andExpect(status().isOk());
+        var account=db.queryForObject("select id from tesoreria_cuenta where empresa_id=?",Long.class,id);
+        http.perform(get(path).header("Authorization",other)).andExpect(jsonPath("$.accounts").isEmpty());
+        String body="""
+                {"type":"INGRESO","target":%d,"amount":20,"description":"Aporte","requestId":"%s"}
+                """.formatted(account,UUID.randomUUID());
+        http.perform(post(path+"/movimientos").header("Authorization",other).contentType("application/json").content(body))
+                .andExpect(status().is4xxClientError());
+        http.perform(post(path+"/movimientos").header("Authorization",owner).contentType("application/json").content(body))
+                .andExpect(status().isOk());
+        http.perform(get(path+"/movimientos").param("account",account.toString()).header("Authorization",other))
+                .andExpect(jsonPath("$.items").isEmpty());
+        http.perform(get(path).header("Authorization",owner)).andExpect(jsonPath("$.total").value(120));
+    }
+
+    @Test
     void recurringExpensesAreScopedAndOnlyConfirmedPaymentsSpendBudget() throws Exception {
         long id = company("gastos");
         company("gastoajeno");

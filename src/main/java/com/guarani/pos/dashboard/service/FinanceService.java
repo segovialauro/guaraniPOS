@@ -1,5 +1,6 @@
 package com.guarani.pos.dashboard.service;
 
+import com.guarani.pos.treasury.TreasuryService;
 import com.guarani.pos.audit.ActionLog;
 import com.guarani.pos.company.repository.CompanyRepository;
 import com.guarani.pos.cash.service.CashSessionService;
@@ -24,10 +25,12 @@ public class FinanceService {
 
     private final ExpensePlans plans;
     private final CompanyRepository companies;
+    private final TreasuryService treasury;
     private final CashSessionService cash;
 
     public FinanceService(JdbcTemplate db, ActionLog audit, ExpensePlans plans,
-                          CompanyRepository companies, CashSessionService cash) {
+                          CompanyRepository companies, CashSessionService cash, TreasuryService treasury) {
+        this.treasury = treasury;
         this.plans = plans;
         this.companies = companies;
         this.cash = cash;
@@ -39,9 +42,9 @@ public class FinanceService {
             @NotBlank @Size(max=30) String category,
             @NotBlank @Size(max=160) String description,
             @NotNull @Positive @Digits(integer=13,fraction=2) BigDecimal amount, @NotNull UUID requestId,
-            @Pattern(regexp="CAJA|BANCO") String method, @Size(max=100) String receipt, Long recurringId) {}
+            @Pattern(regexp="CAJA|BANCO") String method, @Size(max=100) String receipt, Long recurringId, Long accountId) {}
     public record Expense(long id, LocalDate date, String category, String description, BigDecimal amount, boolean voided,
-                          String method,String receipt,Long recurringId) {}
+                          String method,String receipt,Long recurringId,String account) {}
     public record Product(String code, String name, BigDecimal quantity, BigDecimal sales, BigDecimal profit, BigDecimal margin) {}
     public record Month(String month, BigDecimal sales, BigDecimal cost, long missing, BigDecimal gross, BigDecimal margin,
                         BigDecimal expenses, BigDecimal commissions, BigDecimal result,
@@ -49,7 +52,8 @@ public class FinanceService {
     public record Inventory(BigDecimal value, long unpriced, long negative) {}
     public record Horizon(String period, BigDecimal receivable, BigDecimal payable, BigDecimal net) {}
     public record Report(LocalDate today, List<Month> months, List<Product> products, Inventory inventory,
-                         List<Horizon> forecast, List<Expense> expenses, ExpensePlans.Settings settings) {}
+                         List<Horizon> forecast, List<Expense> expenses, ExpensePlans.Settings settings,
+                         List<TreasuryService.Account> accounts) {}
 
     @Transactional
     public void register(long company,long user,ExpenseRequest request) {
@@ -68,6 +72,8 @@ public class FinanceService {
         }
         // Older clients did not supply a payment source. Never infer a cash withdrawal.
         String method = request.method()==null ? "SIN_DEFINIR" : request.method();
+        if (!"BANCO".equals(method) && request.accountId()!=null)
+            throw new IllegalArgumentException("Solo los gastos bancarios admiten una cuenta.");
         Long movement = null;
         if ("CAJA".equals(method)) {
             if (!request.date().equals(LocalDate.now(PY))) throw new IllegalArgumentException("Caja solo admite gastos de hoy.");
@@ -86,6 +92,8 @@ public class FinanceService {
                 values (?,?,?,?,?,?,?,?,?,?,?) returning id
                 """,Long.class,company,user,request.date(),request.category(),request.description().trim(),request.amount(),
                 request.requestId(),method,request.receipt()==null?null:request.receipt().strip(),movement,request.recurringId());
+        if ("BANCO".equals(method)) treasury.expense(company,user,id,request.accountId(),request.amount(),
+                request.description().trim(),request.receipt());
         audit.record(company,user,"Gasto registrado","Gasto #" + id,null,
                 request.category() + ": " + request.amount()+" · "+method,request.description().trim());
     }
@@ -109,6 +117,7 @@ public class FinanceService {
                 where empresa_id=? and id=? and anulado_en is null returning monto
                 """,BigDecimal.class,user,company,id);
         if (amounts.isEmpty()) throw new IllegalArgumentException("No se encontró el gasto activo.");
+        treasury.refund(company,user,id,amounts.get(0));
         audit.record(company,user,"Gasto anulado","Gasto #" + id,"Monto: " + amounts.get(0),"Anulado: 0",null);
     }
 
@@ -207,11 +216,14 @@ public class FinanceService {
         var forecast=db.query(FORECAST,(rs,n)->new Horizon(rs.getString(1),rs.getBigDecimal(2),rs.getBigDecimal(3),
                 rs.getBigDecimal(2).subtract(rs.getBigDecimal(3))),company,company,today);
         var expenses=db.query("""
-                select id,fecha,categoria,concepto,monto,anulado_en is not null,medio,comprobante,recurrente_id from gasto_operativo
-                where empresa_id=? and fecha>=? and fecha<? order by fecha desc,id desc
+                select g.id,g.fecha,g.categoria,g.concepto,g.monto,g.anulado_en is not null,g.medio,g.comprobante,g.recurrente_id,c.nombre
+                from gasto_operativo g left join tesoreria_movimiento m
+                  on m.empresa_id=g.empresa_id and m.gasto_id=g.id and m.tipo='GASTO'
+                left join tesoreria_cuenta c on c.empresa_id=g.empresa_id and c.id=m.origen
+                where g.empresa_id=? and g.fecha>=? and g.fecha<? order by g.fecha desc,g.id desc
                 """,(rs,n)->new Expense(rs.getLong(1),rs.getObject(2,LocalDate.class),rs.getString(3),
                 rs.getString(4),rs.getBigDecimal(5),rs.getBoolean(6),rs.getString(7),rs.getString(8),
-                rs.getObject(9,Long.class)),company,start,start.plusMonths(1));
-        return new Report(today,months,products,inventory,forecast,expenses,plans.settings(company,start));
+                rs.getObject(9,Long.class),rs.getString(10)),company,start,start.plusMonths(1));
+        return new Report(today,months,products,inventory,forecast,expenses,plans.settings(company,start),treasury.accounts(company));
     }
 }
